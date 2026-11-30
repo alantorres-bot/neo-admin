@@ -162,3 +162,48 @@ describe("folha: cancelar um título e reabrir preservando os outros (0533)", ()
     await expect(rpc(rhGestor, `select rh_fp_reabrir($1, 'erro')`, [comp])).rejects.toThrow(/já foi paga e tem 1 título/);
   });
 });
+
+describe("folha: trocar a forma de quem já tem título, trocando o portador no Consistem (0534)", () => {
+  const trocar = (forma: string, trocas: unknown[]) =>
+    como(db, "service", () => q(`select rh_fp_trocar_forma_conferida($1, $2, $3, $4::jsonb) as n`, [itens["658"].id, forma, rhOperador, JSON.stringify(trocas)]));
+  let lanc: string;
+
+  beforeAll(async () => {
+    await q(`update rh_fp_competencias set status = 'aberta' where id = $1`, [comp]);   // folha reaberta (o caminho real é rh_fp_reabrir)
+    await salvarParametros({ ...parametros, portadores: [...parametros.portadores, { empregador: "NEO SERVIÇOS", forma: "pix", codPortador: 92 }] }, true);
+    lanc = (await q(`select l.id from rh_fp_lancamentos_erp l join rh_fp_itens i on i.id = l.item_id
+                     where i.cod_fornecedor = '658' and l.situacao = 'lancado'`)).rows[0].id as string;
+  });
+
+  it("pela grade continua travada, e a mensagem diz o que está travado e como cancelar", async () => {
+    await expect(rpc(rhOperador, `select rh_fp_salvar_itens($1, $2::jsonb)`, [comp, JSON.stringify([{ id: itens["658"].id, forma_pagamento: "pix", liquido: 2398.59 }])]))
+      .rejects.toThrow(/para mudar a forma de pagamento, exclua-o no Consistem e clique em "Cancelar"/);
+  });
+
+  it("só a Edge (service role), com o título conferido no portador da forma nova; tudo ou nada", async () => {
+    await expect(rpc(rhGestor, `select rh_fp_trocar_forma_conferida($1, 'pix', $2, '[]'::jsonb)`, [itens["658"].id, rhGestor])).rejects.toThrow(/permission denied/);
+    await expect(trocar("pix", [])).rejects.toThrow(/não foi conferido no Consistem com o portador 92/);
+    await expect(trocar("pix", [{ lancamento_id: lanc, portador_anterior: 91, portador_novo: 91 }])).rejects.toThrow(/portador 92/);
+    await expect(trocar("fopag", [])).rejects.toThrow(/já é essa/);
+    expect((await q(`select forma_pagamento from rh_fp_itens where id = $1`, [itens["658"].id])).rows[0].forma_pagamento).toBe("fopag");
+    expect((await q(`select count(*)::int as n from rh_fp_trocas_portador`)).rows[0].n).toBe(0);
+  });
+
+  it("conferido: registra a troca (imutável, auditada) e muda a forma; o valor continua travado", async () => {
+    const r = await trocar("pix", [{ lancamento_id: lanc, portador_anterior: 91, portador_novo: 92, antes: { codPortador: 91 }, depois: { codPortador: 92 } }]);
+    expect(r.rows[0].n).toBe(1);
+    expect((await q(`select forma_pagamento from rh_fp_itens where id = $1`, [itens["658"].id])).rows[0].forma_pagamento).toBe("pix");
+    const t = (await q(`select forma_anterior, forma_nova, portador_anterior, portador_novo, criado_por, depois ->> 'codPortador' as dep from rh_fp_trocas_portador`)).rows;
+    expect(t).toEqual([{ forma_anterior: "fopag", forma_nova: "pix", portador_anterior: 91, portador_novo: 92, criado_por: rhOperador, dep: "92" }]);
+    await expect(q(`update rh_fp_trocas_portador set portador_novo = 1`)).rejects.toThrow(/não muda/);
+    await expect(q(`delete from rh_fp_trocas_portador`)).rejects.toThrow(/não muda/);
+    expect((await q(`select count(*)::int as n from auditoria where tabela = 'rh_fp_trocas_portador'`)).rows[0].n).toBe(1);
+    await expect(rpc(rhOperador, `select rh_fp_salvar_itens($1, $2::jsonb)`, [comp, JSON.stringify([{ id: itens["658"].id, forma_pagamento: "pix", liquido: 2400 }])]))
+      .rejects.toThrow(/para mudar o valor/);
+  });
+
+  it("folha fechada: recusa", async () => {
+    await q(`update rh_fp_competencias set status = 'aprovada' where id = $1`, [comp]);
+    await expect(trocar("fopag", [])).rejects.toThrow(/não está aberta/);
+  });
+});
