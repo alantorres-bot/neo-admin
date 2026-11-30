@@ -79,8 +79,32 @@ export async function salvarItens(id: string, itens: ItemEditado[]): Promise<Res
   if (!itens.length) return { ok: true, aviso: "Nada mudou." };
   const lista = z.array(esquemaItem).max(1000).safeParse(itens);
   if (!lista.success) return { ok: false, erro: "Há valores inválidos na grade (valores em reais, não negativos)." };
+  const negado = await exigir("operador");
+  if (negado) return { ok: false, erro: negado };
+
+  // Forma mudou em linha com título lançado: troca o portador no Consistem primeiro (Edge, 0534); a forma muda lá dentro.
+  const supabase = await criarClienteServidor();
+  const ids = lista.data.map((i) => i.id);
+  const [{ data: atuais }, { data: ativos }] = await Promise.all([
+    supabase.from("rh_fp_itens").select("id, forma_pagamento").in("id", ids),
+    supabase.from("rh_fp_lancamentos_erp").select("item_id").in("item_id", ids).in("situacao", ["reservado", "enviando", "lancado"]),
+  ]);
+  const comTitulo = new Set((ativos ?? []).map((l) => l.item_id as string));
+  const formaAtual = new Map((atuais ?? []).map((i) => [i.id as string, i.forma_pagamento as string]));
+  const avisos: string[] = [];
+  for (const i of lista.data.filter((x) => comTitulo.has(x.id) && formaAtual.get(x.id) !== x.forma_pagamento)) {
+    const { data, error } = await supabase.functions.invoke("rh-fp-trocar-portador", { body: { item: i.id, forma: i.forma_pagamento } });
+    if (error) {
+      revalidatePath(ROTA_FOLHA, "layout");
+      return { ok: false, erro: await mensagemDaFuncao(error, "Não foi possível falar com a função de troca de portador. Nada foi gravado.") };
+    }
+    const aviso = (data as { aviso?: string }).aviso;
+    if (aviso) avisos.push(aviso);
+  }
+
   const r = await chamar("rh_fp_salvar_itens", { p_id: id, p_itens: lista.data });
-  return r.ok ? { ok: true, aviso: `${lista.data.length} linha(s) gravada(s).` } : r;
+  if (!r.ok) return avisos.length ? { ok: false, erro: `${avisos.join(" ")} Mas o resto não foi gravado: ${r.erro}` } : r;
+  return { ok: true, aviso: [`${lista.data.length} linha(s) gravada(s).`, ...avisos].join(" ") };
 }
 
 export async function conferirMes(id: string): Promise<Resultado> {

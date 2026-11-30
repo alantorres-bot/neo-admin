@@ -205,8 +205,9 @@ O que a amostra de setembro mostrou (é por isso que existem as conferências da
          "cancelado" se a resposta for "Lançamento não cadastrado!". A resposta fica guardada como evidência, com quem, quando e o
          motivo. Título com pagamento é recusado (o estorno da baixa é com o financeiro); título que ainda existe também.
       3. O gestor reabre a folha. Os demais títulos continuam lançados e **travados**: com título ativo de um tipo, a coluna desse
-         tipo não muda (salário → líquido, férias, avulso, 13º). Fornecedor, empresa, empregador e forma não mudam com qualquer
+         tipo não muda (salário → líquido, férias, avulso, 13º). Fornecedor, empresa e empregador não mudam com qualquer
          título ativo. "Atualizar do cadastro" mantém esses campos nas linhas travadas e avisa quantas foram.
+         A **forma** muda (abaixo, "Trocar a forma de quem já tem título").
       4. Corrigir, conferir e aprovar de novo. O quadro oferece só o que não tem título ativo; o índice único impede duplicar.
     - Com a folha reaberta, o quadro aparece só para leitura, mostrando o que está travado.
     - **Por funcionário:** um título por pessoa × **tipo** com valor no mês. O 13º fica separado do salário; no BB continua um
@@ -237,10 +238,15 @@ O que a amostra de setembro mostrou (é por isso que existem as conferências da
     - Todos os títulos vão para a empresa **1 (Neo Formas)** do Consistem.
     - **Por guia** (DARF, FGTS mensal e FGTS consignado, contra o fornecedor do órgão): fica para depois, junto com a F3.
     - **Portador no 13º** (conferido em 27/11/2026): a folha do 13º usa a mesma regra da mensal. O portador nasce no título pela
-      tabela empregadora × forma (`rh_codigos_titulo`), e nenhuma das duas troca o portador depois. A única troca automática
-      do sistema é a do Cartão (`crt-trocar-portador`). **A confirmar com o financeiro:** se o portador dos títulos da folha é
-      trocado à mão no Consistem antes do borderô FOPAG e qual filtro é usado no CCFFE065. Se for, a troca reaproveita
-      `alterarPortador`/`conferirTroca`.
+      tabela empregadora × forma (`rh_codigos_titulo`). **A confirmar com o financeiro:** se o portador dos títulos da folha é
+      trocado à mão no Consistem antes do borderô FOPAG e qual filtro é usado no CCFFE065.
+    - **Trocar a forma de quem já tem título** (decisão do Alan em 30/11/2026; migration 0534; caso da Karina, FOPAG → PIX na
+      folha do 13º): no título, a forma só define o portador. Com a folha aberta, mudar a forma na grade e salvar chama a Edge
+      Function `rh-fp-trocar-portador`. Ela troca o portador de cada título **lançado** da linha pela API (PUT só com
+      `codPortador`, GET antes e depois conferindo que nada mais mudou, as mesmas funções do Cartão) e, só com todos conferidos,
+      grava as trocas em `rh_fp_trocas_portador` (imutável, auditada) e muda a forma. Recusa título pago, excluído no Consistem,
+      em envio, complemento com mais de 60 caracteres ou portador faltando nos Parâmetros; nesses casos a forma não muda. Vale
+      para a folha mensal e a do 13º. Valor, fornecedor, empresa e empregador continuam travados: para esses, cancelar o título.
 
 11. **Checklist do mês e prazos** (Fila do dia):
     - ponto da 1ª e da 2ª quinzena enviado ao escritório (prazo: ponto em aberto 2);
