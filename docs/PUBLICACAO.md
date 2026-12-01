@@ -81,6 +81,7 @@ de cada função). Recuperar: corrigir a causa e rodar `executar` de novo com o 
 | 27/11/2026 | 1300b7c (PR #38 VT: inativo sem valor não aparece na grade; sem migration) | neo-admin-c1300b7ca959e-202611271853 | — | Alan (Claude) |
 | 28/11/2026 | 1d9475a (PR #40 folha: cancelar título do Consistem conferido pela API e reabrir preservando os outros; migration 0533 aplicada em 27/11) | neo-admin-c1d9475ae0c94-202611282239 | rh-fp-cancelar-titulo | Alan (Claude) |
 | 30/11/2026 | 6318578 (PR #42 folha: trocar a forma de quem já tem título trocando o portador no Consistem; migration 0534 aplicada+registrada antes) | neo-admin-c6318578879f4-202611301825 | rh-fp-trocar-portador | Alan (Claude) |
+| 01/12/2026 | 51478ec (PR #44 AKF: Central de Comunicações — antecipação, prorrogação, recebimentos e repasses; migrations 0190–0192 aplicadas+registradas antes) | neo-admin-c51478ec392f2-202612011807 | akf-rascunho-gmail | Alan (Claude) |
 
 ## 5. Virada (quando tudo acima estiver pronto)
 1. Combinar um horário sem uso. Avisar que as alterações feitas no sistema antigo depois do passo 2 não serão copiadas.
