@@ -85,7 +85,7 @@ export async function titulosParaBoletos(entrada: z.input<typeof esquemaBusca>):
     ids.length ? supabase.from("anexos").select("referencia_id").eq("referencia_tabela", "rec_titulos").eq("tipo", "boleto").in("referencia_id", ids) : Promise.resolve({ data: [] }),
     ids.length ? supabase.from("rec_kit_titulos").select("titulo_id, rec_kits(aceita_boleto_factoring)").in("titulo_id", ids) : Promise.resolve({ data: [] }),
     ids.length
-      ? supabase.from("akf_operacao_titulos").select("titulo_id, sem_boleto, akf_operacoes!inner(numero, status)").in("titulo_id", ids).neq("akf_operacoes.status", "cancelada")
+      ? supabase.from("akf_operacao_titulos").select("titulo_id, sem_boleto, akf_operacoes!inner(numero, status)").in("titulo_id", ids).eq("akf_operacoes.tipo", "antecipacao").neq("akf_operacoes.status", "cancelada")
       : Promise.resolve({ data: [] }),
     lerParametrosAkf(supabase).catch(() => null),
   ]);

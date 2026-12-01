@@ -5,12 +5,20 @@
 export const ROTA_AKF = "/financeiro/akf";
 export const MODULO_AKF = "financeiro.akf";
 
-export const STATUS_SOLICITACAO = ["rascunho", "solicitada", "cancelada"] as const;
+// Situações de qualquer operação com a AKF (0190): em montagem → rascunho criado → enviada → aprovada | recusada → concluída; cancelada.
+export const STATUS_SOLICITACAO = ["rascunho", "solicitada", "enviada", "aprovada", "recusada", "concluida", "cancelada"] as const;
 export type StatusSolicitacao = (typeof STATUS_SOLICITACAO)[number];
 export const ROTULO_STATUS_SOLICITACAO: Record<StatusSolicitacao, string> = {
   rascunho: "Em montagem",
-  solicitada: "Solicitada à AKF",
+  solicitada: "Rascunho criado",
+  enviada: "Enviada",
+  aprovada: "Aprovada",
+  recusada: "Recusada",
+  concluida: "Concluída",
   cancelada: "Cancelada",
+};
+export const COR_STATUS_SOLICITACAO: Record<StatusSolicitacao, "default" | "secondary" | "outline" | "destructive"> = {
+  rascunho: "outline", solicitada: "secondary", enviada: "default", aprovada: "default", recusada: "destructive", concluida: "secondary", cancelada: "destructive",
 };
 export const ehStatusSolicitacao = (v: string): v is StatusSolicitacao => (STATUS_SOLICITACAO as readonly string[]).includes(v);
 
@@ -41,8 +49,8 @@ export type DadosEmailSolicitacao = {
   observacaoGeral?: string | null;
 };
 
-const formatarReais = (centavos: number) => (centavos / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const dataBr = (iso: string) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : iso);
+export const formatarReais = (centavos: number) => (centavos / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const dataBr = (iso: string) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : iso);
 
 export function saudacao(hora: number): string {
   if (hora < 12) return "Bom dia!";
@@ -65,7 +73,7 @@ export function linhaTitulo(i: ItemEmail): string {
   return `NF ${i.documento} | ${i.cliente} | Venc. ${dataBr(i.vencimento)} | R$ ${formatarReais(i.valorSolicitadoCentavos)}`;
 }
 
-const comPonto = (texto: string) => {
+export const comPonto = (texto: string) => {
   const t = texto.trim();
   return t === "" || /[.!?]$/.test(t) ? t : `${t}.`;
 };
