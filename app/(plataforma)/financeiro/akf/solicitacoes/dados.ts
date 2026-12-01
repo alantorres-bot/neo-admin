@@ -2,7 +2,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { lerPartes } from "@/lib/modulos/financeiro/akf/parcial";
 import {
-  ehStatusSolicitacao, MODULO_AKF, montarEmailSolicitacao, tratamentoDe, type ItemEmail, type StatusSolicitacao,
+  ehStatusSolicitacao, MODULO_AKF, type StatusSolicitacao,
 } from "@/lib/modulos/financeiro/akf/solicitacao";
 import { emCentavos } from "@/lib/modulos/financeiro/recebiveis/carteira";
 import { FUSO } from "@/lib/nucleo/fila";
@@ -123,102 +123,10 @@ export async function lerTitulosParaSolicitar(supabase: SupabaseClient, parametr
   });
 }
 
-export type ItemSolicitacao = ItemEmail & { id: string; tituloId: string; clienteId: string | null; valorTituloCentavos: number; ordem: number };
-
-export type Solicitacao = {
-  id: string;
-  numero: number;
-  data: string;
-  status: StatusSolicitacao;
-  observacao: string | null;
-  assunto: string | null;
-  corpo: string | null;
-  mensagemId: string | null;
-  rascunhoGmail: string | null;
-  destinatario: string | null;
-  cc: string | null;
-  criadoEm: string;
-  criadoPorNome: string | null;
-  solicitadaEm: string | null;
-  solicitadaPorNome: string | null;
-  canceladaEm: string | null;
-  canceladaPorNome: string | null;
-  motivoCancelamento: string | null;
-  itens: ItemSolicitacao[];
-  totalCentavos: number;
-};
-
-export async function lerSolicitacao(supabase: SupabaseClient, id: string): Promise<Solicitacao | null> {
-  const [{ data: o, error }, { data: itens, error: erroItens }] = await Promise.all([
-    supabase.from("akf_vw_operacoes").select("*").eq("id", id).maybeSingle(),
-    supabase.from("akf_operacao_titulos").select("id, titulo_id, contraparte_id, documento, cliente_nome, vencimento, valor_titulo, valor_restante, valor_solicitado, parcial, sem_boleto, observacao, ordem").eq("operacao_id", id).order("ordem"),
-  ]);
-  if (error) throw new Error(`Falha ao ler a solicitação: ${error.message}`);
-  if (erroItens) throw new Error(`Falha ao ler os títulos da solicitação: ${erroItens.message}`);
-  // Excluída da lista (0133) some das telas; continua no banco.
-  if (!o || o.excluida_em || !ehStatusSolicitacao(o.status as string)) return null;
-  const lista: ItemSolicitacao[] = (itens ?? []).map((i) => ({
-    id: i.id as string, tituloId: i.titulo_id as string, clienteId: (i.contraparte_id as string | null) ?? null,
-    documento: i.documento as string, cliente: i.cliente_nome as string, vencimento: i.vencimento as string,
-    valorTituloCentavos: emCentavos(i.valor_titulo as number | string), valorRestanteCentavos: emCentavos(i.valor_restante as number | string),
-    valorSolicitadoCentavos: emCentavos(i.valor_solicitado as number | string), parcial: !!i.parcial, semBoleto: !!i.sem_boleto,
-    observacao: (i.observacao as string | null) ?? null, ordem: Number(i.ordem),
-  }));
-  return {
-    id: o.id as string, numero: Number(o.numero), data: o.data as string, status: o.status as StatusSolicitacao,
-    observacao: (o.observacao as string | null) ?? null, assunto: (o.assunto as string | null) ?? null, corpo: (o.corpo as string | null) ?? null,
-    mensagemId: (o.mensagem_id as string | null) ?? null, rascunhoGmail: (o.rascunho_gmail as string | null) ?? null,
-    destinatario: (o.destinatario as string | null) ?? null, cc: (o.cc as string | null) ?? null,
-    criadoEm: o.criado_em as string, criadoPorNome: (o.criado_por_nome as string | null) ?? null,
-    solicitadaEm: (o.solicitada_em as string | null) ?? null, solicitadaPorNome: (o.solicitada_por_nome as string | null) ?? null,
-    canceladaEm: (o.cancelada_em as string | null) ?? null, canceladaPorNome: (o.cancelada_por_nome as string | null) ?? null,
-    motivoCancelamento: (o.motivo_cancelamento as string | null) ?? null,
-    itens: lista, totalCentavos: lista.reduce((s, i) => s + i.valorSolicitadoCentavos, 0),
-  };
-}
-
-export type LinhaSolicitacao = {
-  id: string; numero: number; data: string; status: StatusSolicitacao; itens: number; totalCentavos: number; parciais: number; semBoleto: number;
-  criadoPorNome: string | null; solicitadaEm: string | null; rascunhoGmail: string | null;
-};
-
-export async function listarSolicitacoes(supabase: SupabaseClient, opcoes: { status: StatusSolicitacao | null; pagina: number; porPagina: number }): Promise<{ linhas: LinhaSolicitacao[]; total: number }> {
-  let consulta = supabase.from("akf_vw_operacoes")
-    .select("id, numero, data, status, itens, total, parciais, sem_boleto, criado_por_nome, solicitada_em, rascunho_gmail", { count: "exact" })
-    .is("excluida_em", null)
-    .order("numero", { ascending: false })
-    .range((opcoes.pagina - 1) * opcoes.porPagina, opcoes.pagina * opcoes.porPagina - 1);
-  if (opcoes.status) consulta = consulta.eq("status", opcoes.status);
-  const { data, count, error } = await consulta;
-  if (error) throw new Error(`Falha ao listar as solicitações: ${error.message}`);
-  return {
-    total: count ?? 0,
-    linhas: (data ?? []).filter((l) => ehStatusSolicitacao(l.status as string)).map((l) => ({
-      id: l.id as string, numero: Number(l.numero), data: l.data as string, status: l.status as StatusSolicitacao,
-      itens: Number(l.itens), totalCentavos: emCentavos(l.total as number | string), parciais: Number(l.parciais), semBoleto: Number(l.sem_boleto),
-      criadoPorNome: (l.criado_por_nome as string | null) ?? null, solicitadaEm: (l.solicitada_em as string | null) ?? null, rascunhoGmail: (l.rascunho_gmail as string | null) ?? null,
-    })),
-  };
-}
-
 /** Hora local em Cuiabá (0–23), para a saudação do e-mail. */
 export function horaEmCuiaba(agora: Date = new Date()): number {
   const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: FUSO, hour: "numeric", hour12: false }).format(agora));
   return Number.isFinite(h) ? h % 24 : agora.getHours();
-}
-
-export type EmailPronto = { assunto: string; corpo: string; para: DestinatarioAkf[]; cc: string[]; tratamento: string; contraparteNome: string | null };
-
-/** O e-mail da solicitação como vai para o rascunho (a página mostra a prévia; a ação grava o mesmo texto). */
-export async function montarEmailDaSolicitacao(supabase: SupabaseClient, sol: Solicitacao, agora: Date = new Date()): Promise<EmailPronto> {
-  const parametros = await lerParametrosAkf(supabase);
-  const { contraparteNome, destinatarios } = await lerDestinatariosAkf(supabase, parametros.contraparteId);
-  const tratamento = tratamentoDe(destinatarios.map((d) => d.nome));
-  const { assunto, corpo } = montarEmailSolicitacao({
-    itens: sol.itens, data: sol.data, hora: horaEmCuiaba(agora), tratamento,
-    observacaoSemBoleto: parametros.observacaoSemBoleto, observacaoGeral: sol.observacao,
-  });
-  return { assunto, corpo, para: destinatarios, cc: parametros.copia, tratamento, contraparteNome };
 }
 
 export { MODULO_AKF };

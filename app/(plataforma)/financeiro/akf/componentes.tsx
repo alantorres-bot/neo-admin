@@ -211,7 +211,7 @@ export function TabelaAkf({ linhas, podeOperar, acao }: { linhas: LinhaAkf[]; po
                   {l.unidade === "contagem" && <Badge variant="outline" className="ml-1.5 align-middle">Contagem</Badge>}
                   {l.solicitacao && (
                     <span className="block text-[11px] font-normal text-muted-foreground">
-                      <Link href={`/financeiro/akf/solicitacoes/${l.solicitacao.id}`} className="hover:underline">na solicitação nº {l.solicitacao.numero} ({l.solicitacao.rotulo})</Link>
+                      <Link href={`/financeiro/akf/comunicacoes/${l.solicitacao.id}`} className="hover:underline">na solicitação nº {l.solicitacao.numero} ({l.solicitacao.rotulo})</Link>
                     </span>
                   )}
                 </TableCell>

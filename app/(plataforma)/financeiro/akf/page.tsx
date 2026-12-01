@@ -326,7 +326,9 @@ export default async function PaginaAkf({ searchParams }: PageProps<"/financeiro
           <h1 className="text-2xl font-semibold tracking-tight">AKF</h1>
           <div className="flex flex-wrap gap-2">
             {podeOperar && <Button size="sm" render={<Link href="/financeiro/akf/solicitar" />}>Solicitar antecipação</Button>}
-            <Button variant="outline" size="sm" render={<Link href="/financeiro/akf/solicitacoes" />}>Solicitações</Button>
+            {podeOperar && <Button variant="outline" size="sm" render={<Link href="/financeiro/akf/prorrogar" />}>Solicitar prorrogação</Button>}
+            {podeOperar && <Button variant="outline" size="sm" render={<Link href="/financeiro/akf/recebimentos" />}>Recebimentos e repasses</Button>}
+            <Button variant="outline" size="sm" render={<Link href="/financeiro/akf/comunicacoes" />}>Comunicações</Button>
             <Button variant="outline" size="sm" render={<Link href="/financeiro/akf/conferencia" />}>Conferir com a planilha da AKF</Button>
             <Button variant="outline" size="sm" render={<Link href="/financeiro/recebiveis/clientes" />}>Clientes e contatos</Button>
           </div>

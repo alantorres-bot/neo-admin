@@ -100,3 +100,45 @@ Substitui o e-mail montado à mão (print do Consistem) por um registro no Neo A
 - **Testado:** 12 testes de banco (`tests/db/akf-solicitacao.test.ts`: parâmetros, criação, parcial, validações, tudo ou nada, repetição, permissões, marcar solicitada, cancelar, imutabilidade, visibilidade), 11 de regras do e-mail (`solicitacao.test.ts`), Gmail com vários destinatários/Cc e o match por palavra inteira (`akf.test.ts`). Falta o teste ao vivo com o Gmail depois de publicar a migration e a função (seção abaixo).
 - **Excluir da lista (12/10/2026, pedido do usuário; migration 0133):** solicitação **cancelada** pode ser tirada do histórico por um **gestor** do Financeiro (botão "Excluir da lista" na página dela, motivo opcional). Mesmo modelo de Contas a pagar (0128): nada é apagado (regra global 4); `akf_operacoes.excluida_em/excluida_por/motivo_exclusao`, função `akf_excluir_solicitacao`, gatilho só deixa excluir cancelada, uma vez e sem mudar mais nada. A lista e a página filtram `excluida_em is null`; títulos copiados e interações continuam.
 - **Publicar:** `npx supabase db query --linked --project-ref chdszjpbtfpstjrqnmmm --agent no -f supabase/migrations/0130_akf_solicitacao.sql`, registrar em `supabase_migrations.schema_migrations` (`docs/PUBLICACAO.md`, seção 2) e `npx supabase functions deploy akf-rascunho-gmail`.
+
+## 14. Central de Comunicações (Fase 1 da evolução, 01/12/2026, ainda só no branch `financeiro/central-akf`)
+Planejamento e decisões: `docs/planejamento-evolucao-central-akf.md`. Nada publicado; migrations 0190–0192 não aplicadas.
+
+**Operações (0190).** `akf_operacoes` ganhou `tipo` (antecipação, prorrogação, repasse, relatório mensal, boleto, outra),
+`unidade`, `chave` (idempotência: a tela gera um uuid ao abrir o formulário; repetir a gravação devolve a mesma operação, só para
+o mesmo autor e tipo), remetente e conversa do Gmail, envio, resposta e conclusão. Situações: em montagem (`rascunho`) → rascunho
+criado (`solicitada`) → `enviada` (a pessoa confirma; o app não vê a caixa de saída) → `aprovada` | `recusada` → `concluida`;
+`cancelada` com motivo em qualquer situação aberta. O gatilho barra transição fora dessa ordem. Custas: só o que a AKF informou.
+Conclusão à mão exige justificativa. Um título não fica em duas operações abertas **do mesmo tipo**.
+
+**Prorrogação (0191).** Só título inteiro na AKF (cedido ou 998, em aberto) ou parte antecipada ativa de título que não está
+inteiro na AKF — validado no banco. Novo vencimento depois do atual, a partir de hoje e até 3 anos; uma unidade por operação;
+motivo obrigatório; opção de pedir cancelamento do boleto e emissão de novo. Não altera `rec_titulos` nem o Consistem.
+Conclui **sozinha** quando está aprovada e a sincronização do Consistem traz o vencimento pedido em todos os títulos (em qualquer
+ordem: aprovar depois de o Consistem já estar atualizado também conclui). Com parte antecipada, só à mão.
+
+**Recebimentos e repasses (0192).** O Consistem baixa o pago direto à Neo igual à liquidação da AKF (portador 998, tipo 3), então o
+recebimento é **registrado à mão** (`akf_registrar_recebimento`): título na AKF ou parte (vale também o já baixado), data do depósito
+(até hoje, no máximo 1 ano), valor, forma, conta que recebeu (opcional, `fin_contas_bancarias`). Parcial e múltiplo; passar do
+valor exige observação (ex.: juros); mesmo título + data + valor só avisa (possível duplicidade). Situação: recebido → comunicado
+(e-mail do repasse marcado enviado) → repassado (transferência registrada e e-mail enviado); cancelado só se não está em comunicação.
+Comunicar repasse (`akf_criar_repasse`): recebimentos livres de uma unidade, valor, data e **conta de onde sai**; valor diferente da
+soma exige justificativa (vai no e-mail); opção de pedir isenção de juros e multa. Transferência (`akf_registrar_repasse_realizado`):
+exige comprovante anexado à operação (tipo `comprovante`) ou justificativa; com o e-mail enviado, conclui o repasse e marca os
+recebimentos como repassados. Repasse com transferência registrada não pode ser cancelado. `akf_vw_saldo_repassar` dá o saldo
+aguardando repasse por unidade (base da pendência da Fila do dia, Fase 2a, ainda não feita).
+
+**E-mails** (`lib/modulos/financeiro/akf/comunicacao.ts`, testes em `comunicacao.test.ts`): prorrogação ("Favor prorrogar…",
+tabela Documento · Cliente · CNPJ · Vencimento atual · Novo vencimento · Valor, motivo, boleto, pedido de confirmação e dos eventuais
+encargos) e repasse ("REPASSE - dd/mm/aaaa - R$ X", tabela Documento · Cliente · CNPJ · Valor do título · Data do depósito ·
+Pendente · Valor recebido, OBS de diferença, parcial e isenção). O HTML sai do texto (`_shared/akf-email.ts`, colunas por tipo).
+
+**Rascunho** (`akf-rascunho-gmail`): qualquer tipo; nasce na caixa de quem prepara se conectou o Gmail, senão na caixa fixa; leva
+os anexos da operação (limite 20 MB). Nunca envia.
+
+**Telas:** `/financeiro/akf/comunicacoes` (Central: histórico com filtros por tipo, situação, unidade, cliente/documento e período),
+`/comunicacoes/[id]` (página da operação: títulos, anexos, prévia do e-mail, criar rascunho, marcar enviado, registrar resposta,
+concluir, registrar transferência, cancelar), `/prorrogar`, `/recebimentos`. `/solicitacoes` e `/solicitacoes/[id]` redirecionam.
+
+**Testes:** `tests/db/akf-comunicacoes.test.ts` (núcleo, prorrogação, recebimentos e repasse) e `comunicacao.test.ts`.
+Faltam: teste Playwright do fluxo e conferência ao vivo de um rascunho de cada tipo (com autorização).

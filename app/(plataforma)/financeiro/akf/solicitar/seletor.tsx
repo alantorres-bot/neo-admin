@@ -96,7 +96,7 @@ export function Seletor({ titulos, hoje, temDestinatario }: Props) {
           totalCentavos={totalCentavos}
           hoje={hoje}
           aoFechar={() => setDialogo(false)}
-          aoCriar={(id) => { setMarcadas(new Set()); setDialogo(false); router.push(`${ROTA_AKF}/solicitacoes/${id}`); }}
+          aoCriar={(id) => { setMarcadas(new Set()); setDialogo(false); router.push(`${ROTA_AKF}/comunicacoes/${id}`); }}
         />
       )}
 
@@ -130,7 +130,7 @@ export function Seletor({ titulos, hoje, temDestinatario }: Props) {
                     {t.unidade === "contagem" && <Badge variant="outline" className="ml-1.5 align-middle">Contagem</Badge>}
                     {t.solicitacao && (
                       <span className="block text-[11px] font-normal text-muted-foreground">
-                        <Link href={`${ROTA_AKF}/solicitacoes/${t.solicitacao.id}`} className="hover:underline">na solicitação nº {t.solicitacao.numero} ({ROTULO_STATUS_SOLICITACAO[t.solicitacao.status].toLowerCase()})</Link>
+                        <Link href={`${ROTA_AKF}/comunicacoes/${t.solicitacao.id}`} className="hover:underline">na solicitação nº {t.solicitacao.numero} ({ROTULO_STATUS_SOLICITACAO[t.solicitacao.status].toLowerCase()})</Link>
                       </span>
                     )}
                   </TableCell>

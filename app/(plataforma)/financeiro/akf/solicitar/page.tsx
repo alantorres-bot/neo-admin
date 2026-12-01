@@ -42,7 +42,7 @@ export default async function PaginaSolicitar({ searchParams }: PageProps<"/fina
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">Solicitar antecipação à AKF</h1>
-          <Button variant="outline" size="sm" render={<Link href={`${ROTA_AKF}/solicitacoes`} />}>Solicitações anteriores</Button>
+          <Button variant="outline" size="sm" render={<Link href={`${ROTA_AKF}/comunicacoes`} />}>Comunicações</Button>
         </div>
         <p className="text-sm text-muted-foreground">
           Títulos a vencer, ainda com a Neo, em estágio normal (os mesmos de &quot;Disponíveis para antecipar&quot;). Marque os que quer operar; para
