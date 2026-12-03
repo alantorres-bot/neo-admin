@@ -6,7 +6,7 @@ Situação em 02/12/2026: **D-1 aprovada pelo Alan** (`docs/modulos/fiscal-difal
 - A migration usa a extensão `btree_gist` (exclusion constraint) no schema `extensions`. Se ela já existir em outro schema, a
   migration para com erro e não a move. Antes de aplicar, conferir com
   `select extnamespace::regnamespace from pg_extension where extname = 'btree_gist'`.
-- **Validação de parâmetros bloqueada em produção** até existir a Edge Function que confere os bytes dos documentos
+- **Validação de parâmetros bloqueada em produção** até publicar a Edge Function `fis-trib-documento-conferir`, que confere os bytes dos documentos
   (`docs/modulos/fiscal-difal.md`, "Comprovação dos documentos").
 - **Cálculo como NF-e bloqueado** até a F2 (contrato em `docs/modulos/fiscal-difal.md`).
 - Decisões de segurança: `docs/modulos/fiscal-difal.md`, "Segurança: fronteira de confiança".

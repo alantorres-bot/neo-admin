@@ -6,7 +6,7 @@ import { competencia, dataHora } from "@/lib/modulos/fiscal/creditos/formatos";
 import { pode, REGRAS, ROTA_CREDITOS } from "@/lib/modulos/fiscal/creditos/modulo";
 import { sanitizarBusca } from "@/lib/nucleo/erros";
 import { hojeEmCuiaba } from "@/lib/nucleo/fila";
-import { arquivarDocumento, vincularDocumento } from "../acoes";
+import { arquivarDocumento, conferirDocumento, vincularDocumento } from "../acoes";
 import { Paginacao, Secao, Selo, Vazio } from "../componentes";
 import { comFiltros, contexto, lerCadastros, lerFiltros, nomes } from "../dados";
 import { BarraFiltros } from "../filtros";
@@ -140,6 +140,11 @@ export default async function PaginaDocumentos({ searchParams }: PageProps<"/fis
                   <select id="vc-alvo" name="alvo" className={SELECT}><option value="credito">Crédito</option><option value="obrigacao">Obrigação</option><option value="movimento">Movimentação</option><option value="periodo">Competência</option><option value="divergencia">Divergência</option></select>
                 </Campo>
                 <Campo rotulo="Identificador *" htmlFor="vc-id"><Input id="vc-id" name="alvo_id" required pattern="[0-9a-fA-F-]{36}" /></Campo>
+              </FormularioAcao>
+            )}
+            {pode(papel, "lancar") && selecionado.situacao === "vigente" && selecionado.arquivo_path && (
+              <FormularioAcao titulo="Conferir arquivo" botao="Conferir arquivo" variante="ghost" acao={conferirDocumento} ocultos={{ id: selecionado.id }} rotuloSalvar="Conferir">
+                <p className="text-sm">O servidor baixa o arquivo do bucket, calcula o SHA-256 dos bytes e registra se confere com o hash do envio. Só documento conferido serve de prova para validar parâmetro tributário.</p>
               </FormularioAcao>
             )}
             {pode(papel, "validar") && selecionado.situacao === "vigente" && (

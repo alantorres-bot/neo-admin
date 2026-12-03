@@ -74,14 +74,16 @@ chamar com o hash que quiser, e o banco não lê os bytes do Storage. Por isso e
    apagado. A conferência e os vínculos são imutáveis. O usuário da API não sobrescreve nem apaga o objeto, porque o bucket
    não tem política de update ou delete. Troca ou exclusão feita pelo `service_role` aparece como pendência.
 
-**Bloqueio atual:** o componente que confere os bytes (Edge Function com service role, sugestão de nome
-`fiscal-documento-conferir`) **ainda não existe**. Sem ele nenhuma conferência é gravada, então **nenhum parâmetro pode ser
-validado em produção**. Esse bloqueio é intencional: o PR não simula uma garantia que a arquitetura ainda não dá. Construir a
-Edge Function é uma etapa a autorizar. Contrato dela:
-- recebe o id do documento;
-- confere que o chamador é contador ou analista do Fiscal;
-- baixa o objeto do bucket `fiscal` pelo caminho registrado, calcula o SHA-256 (Web Crypto) e o tamanho;
-- chama a função acima.
+**Componente de conferência:** Edge Function `fis-trib-documento-conferir` (no PR #46, **ainda não publicada**).
+- Recebe `{ documento_id }` de um usuário logado.
+- Lê o documento **como o usuário** (RLS) e exige `fis_pode('lancar')` na empresa (analista ou acima).
+- Com o service role, baixa o objeto do bucket `fiscal` pelo caminho registrado, calcula o SHA-256 (Web Crypto) e o tamanho
+  e chama `fis_trib_documento_conferir`. Nenhum hash vindo do navegador é usado.
+- É chamada sozinha logo depois de cada upload (`enviarDocumento`); se falhar, o upload continua e o documento mostra o botão
+  **Conferir arquivo** (também serve para documentos enviados antes da 0208).
+
+Enquanto a função não for publicada, nenhuma conferência é gravada e **nenhum parâmetro pode ser validado em produção**.
+Esse bloqueio é intencional: o banco não aceita uma garantia que a arquitetura ainda não dá.
 
 ### Contrato da F2 (NF-e real), condição para liberar o contexto `nfe`
 

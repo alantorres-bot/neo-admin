@@ -17,7 +17,7 @@
 --  - O banco é a âncora do cálculo: seleciona os parâmetros pela operação, monta o snapshot com os registros reais,
 --    recalcula (difal-1) e só grava se o resultado do motor TypeScript for idêntico. Snapshot enviado pelo cliente é ignorado.
 --  - Documento só comprova depois de CONFERIDO no servidor: o SHA-256 dos bytes do bucket 'fiscal' é calculado por um
---    componente com acesso ao Storage (Edge Function a construir) e gravado por fis_trib_documento_conferir (só service_role).
+--    componente com acesso ao Storage (Edge Function fis-trib-documento-conferir) e gravado por fis_trib_documento_conferir (só service_role).
 --    O sha256 declarado no registro do documento, sozinho, não vale. Sem conferência, nenhuma validação passa.
 --  - Cálculo como NF-e está BLOQUEADO até a integração F2 (NF-e e XML autorizados vindos do Consistem): só simulação.
 --  - Limites: superusuário e o dono das tabelas (postgres) podem alterar a estrutura e desligar gatilhos; RLS não os
