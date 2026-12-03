@@ -21,7 +21,8 @@ Decisões ainda abertas (D-2 a D-11): `docs/fase-0-pendencias-e-decisoes.md` §3
 | `fis_trib_fontes` | Lei, decreto, convênio, resolução, portaria, portal, parecer ou resposta do contador. **Imutável.** A `natureza` (normativa, administrativa, profissional, outro) é derivada do tipo; ninguém declara uma fonte "oficial". `documento_id` aponta a cópia em `fis_documentos` |
 | `fis_trib_parametros` | Por UF e vigência: `aliquota_interna`, `fcp` (com `ncm_prefixo` opcional; o mais específico vence), `metodo_calculo` (M1, M2 ou M3) e `fcp_no_divisor`. Situações: `pesquisada`, `pendente`, `controvertida`, `validada`, `revogada` |
 | `fis_trib_parametros_fontes` | Fontes de cada parâmetro (pesquisa ou validação), com quem vinculou. Imutável |
-| `fis_difal_calculos` | Cada cálculo, com entrada normalizada, snapshot montado pelo banco, resultado, versão do motor e hash SHA-256. Imutável |
+| `fis_trib_documentos_conferencias` | Conferência dos **bytes** de cada documento usado como fonte: bucket, caminho, objeto (`id`, `updated_at`), SHA-256 calculado no servidor, SHA-256 registrado e resultado (`confere`/`diverge`). Imutável |
+| `fis_difal_calculos` | Cada cálculo, com entrada normalizada, snapshot montado pelo banco, resultado, versão do motor e hash SHA-256. Imutável. **Só simulação** até a F2 |
 
 ### Segurança: fronteira de confiança (revisão do PR #46, 02/12/2026)
 
@@ -30,14 +31,70 @@ Decisões ainda abertas (D-2 a D-11): `docs/fase-0-pendencias-e-decisoes.md` §3
 | Validar sem ser o contador, inclusive pelo service role ou com variável de sessão | O gatilho `fis_trib_parametros_regras` exige, em toda passagem para `validada`: usuário identificado (`auth.uid()`), `fis_papel_atual() = 'contador'` (cadastro em `fis_membros` e nível gestor no Fiscal), validado_por = o próprio usuário, fonte de validação com documento vinculada por ele e decisão gravada em `fis_decisoes` **na mesma transação**. Não existe mais variável de sessão que libere a validação | (1) a (4), "contador sem nível" |
 | Escrita direta pelo service role ou outros papéis | INSERT, UPDATE, DELETE e TRUNCATE revogados de `anon`, `authenticated` e `service_role` (o service role ignora RLS, então RLS não o contém). Funções internas sem EXECUTE para ninguém; as do módulo só para `authenticated` | privilégios, (3) |
 | Mudança em parâmetro validado | Valor, abrangência, vigência, origem e autoria nunca mudam, validado ou não. Só a situação muda, com decisão justificada. Validado só vai para `revogada` (revisor, contador ou admin), preservando quem validou, quando e com que evidência | (6), (7), revogação |
-| Fonte trocada depois da validação | Fontes e vínculos imutáveis. A fonte usada, com tipo, natureza, documento e hash, fica gravada na decisão de validação | (8) |
+| Fonte trocada depois da validação | Fontes e vínculos imutáveis. A fonte usada, com tipo, natureza, documento, hash, bucket, caminho, objeto e conferência, fica gravada na decisão de validação | (8), "vínculo, fonte e conferência" |
+| Documento que não comprova nada (hash só declarado) | Ver "Comprovação dos documentos" abaixo | "comprovação efetiva do documento" (13 testes) |
 | Vigências sobrepostas em validações concorrentes | Exclusion constraint `fis_trib_parametros_sem_sobreposicao` (UF, tipo, NCM, intervalo) só entre validados; vale entre transações simultâneas, porque a segunda espera e falha | (18) |
 | Cálculo com snapshot ou resultado forjado | O banco seleciona os parâmetros pela operação (UF, NCM, data; o mais específico vence; empate é erro; nunca preenche lacuna), monta o snapshot com os registros reais e recalcula com a versão `difal-1` em SQL (`fis_difal_calcular`, espelho exato do motor TS). Só grava se o resultado do TS for **idêntico**. O snapshot enviado pelo cliente é ignorado. NF usa só parâmetros validados e nunca M2. O gatilho de inserção repete toda a conferência e o hash, então nem escrita direta grava cálculo inventado. `fis_difal_calculo_integro` reconfere depois | (9) a (17) |
 | M3 sem regra de FCP no divisor | `fcp_no_divisor` é obrigatório no M3, no motor TS e no SQL. A ausência é erro, também em simulação. M1/M2 não o exigem e não o põem no snapshot | (16), testes TS |
-| Reversão que apaga evidência | O script aborta se houver qualquer fonte, parâmetro, vínculo, cálculo ou decisão de parâmetro; as 27 UFs não impedem | (19), (20) |
+| Chave de NF-e inventada gravada como se fosse NF real | Contexto `nfe` recusado pela função, pelo gatilho e pela constraint `fis_difal_calculos_so_simulacao` até a F2 | "NF-e bloqueada até a F2" |
+| Reversão que apaga evidência | O script aborta se houver qualquer fonte, parâmetro, vínculo, cálculo, decisão de parâmetro ou conferência de documento; as 27 UFs não impedem | (19), (20) |
 
-**Limite conhecido:** o superusuário do Postgres pode desligar gatilhos. Isso está fora do alcance de qualquer migration e é
-controlado pelo acesso ao projeto Supabase.
+**O que o banco NÃO garante (limites da fronteira):**
+- RLS não protege contra superusuário nem contra quem tem `bypassrls`.
+- O dono das tabelas (`postgres` no Supabase) pode alterar a estrutura, desligar gatilhos, apagar constraints e reescrever
+  funções. Gatilhos e constraints protegem contra a aplicação e a API (`anon`, `authenticated`, `service_role`), não contra
+  quem administra o banco. Por isso a imutabilidade aqui **não é absoluta**: vale enquanto ninguém com acesso administrativo
+  mudar a estrutura.
+- A segurança depende do controle de acesso ao projeto Supabase: poucos administradores, senha do banco e chave do
+  `service_role` guardadas fora da aplicação web (só nas Edge Functions, pela regra do projeto).
+- Credenciais administrativas (senha do `postgres`, token da CLI) nunca vão para a aplicação nem para variáveis do Cloud Run.
+- Migrations e alterações estruturais passam por PR revisado e são aplicadas só pelo Alan (D-08, `docs/PUBLICACAO.md`).
+- `service_role` **não é identidade de usuário**: não tem `auth.uid()`, não é contador, não valida e não executa as funções do
+  módulo. A única função que ele executa aqui é a conferência de bytes de documento, que não valida nada.
+- O `service_role` ignora as políticas do Storage: pode sobrescrever ou apagar um arquivo do bucket. O banco não impede isso
+  (não há gatilho em `storage.objects`, que pertence ao Supabase); a troca ou a exclusão **é detectada**, porque a prova
+  passa a não valer (`fis_trib_documento_pendencia`).
+
+### Comprovação dos documentos
+
+O `sha256` de `fis_documentos` é calculado pela aplicação, mas `fis_documento_registrar` é uma RPC que qualquer analista pode
+chamar com o hash que quiser, e o banco não lê os bytes do Storage. Por isso esse hash, sozinho, não prova nada.
+
+1. **Conferência no servidor.** Um componente com acesso ao bucket `fiscal` baixa o objeto, calcula o SHA-256 dos bytes e
+   chama `fis_trib_documento_conferir(documento, sha256, tamanho)`. Só o `service_role` executa essa função. Ela exige:
+   - documento existente, real (não fictício), com caminho e SHA-256 registrado;
+   - hash calculado bem formado;
+   - objeto existente no bucket `fiscal` com o caminho exato do documento.
+
+   O resultado é gravado como `confere` ou `diverge`; a divergência também fica registrada.
+2. **Validação.** `fis_trib_documento_pendencia(documento)` só devolve "nenhuma pendência" se o documento estiver vigente e se
+   a **última** conferência for `confere` sobre o **mesmo** objeto que está hoje no bucket (mesmo `id` e `updated_at`).
+   A função de validação e o gatilho exigem isso.
+3. **Depois da validação.** O documento usado não pode ser substituído por nova versão, nem arquivado, nem alterado, nem
+   apagado. A conferência e os vínculos são imutáveis. O usuário da API não sobrescreve nem apaga o objeto, porque o bucket
+   não tem política de update ou delete. Troca ou exclusão feita pelo `service_role` aparece como pendência.
+
+**Bloqueio atual:** o componente que confere os bytes (Edge Function com service role, sugestão de nome
+`fiscal-documento-conferir`) **ainda não existe**. Sem ele nenhuma conferência é gravada, então **nenhum parâmetro pode ser
+validado em produção**. Esse bloqueio é intencional: o PR não simula uma garantia que a arquitetura ainda não dá. Construir a
+Edge Function é uma etapa a autorizar. Contrato dela:
+- recebe o id do documento;
+- confere que o chamador é contador ou analista do Fiscal;
+- baixa o objeto do bucket `fiscal` pelo caminho registrado, calcula o SHA-256 (Web Crypto) e o tamanho;
+- chama a função acima.
+
+### Contrato da F2 (NF-e real), condição para liberar o contexto `nfe`
+
+Até a F2, cálculo só como simulação. Para liberar o registro como NF-e, a F2 precisa garantir, no banco, que:
+- a NF-e existe no Consistem e foi lida pela integração (não informada pelo usuário);
+- o XML está autorizado e íntegro (SHA-256 do XML guardado), e a chave de acesso do XML é a da NF;
+- a situação da NF-e (autorizada, cancelada, denegada) foi lida e só a autorizada entra;
+- UF de origem e de destino, NCM, CFOP, `indFinal`, `indIEDest`, ICMS próprio e o grupo `ICMSUFDest` (quando houver) vêm do XML;
+- a alíquota interestadual usada é confrontada com a do XML, e a divergência vira achado, não correção silenciosa;
+- os parâmetros usados estão validados e vigentes na data da NF, com o snapshot montado pelo banco, como hoje.
+
+A classificação do destinatário **não** presume que construtora seja contribuinte. Divergência entre `indIEDest`, cadastro e
+situação na SEFAZ gera pendência humana (`auditoria-nfe.ts` já trata 6908/6922 como "requer classificação").
 
 - **Reversão:** `docs/fase-1-preparacao/0208_reverter.sql`. Só roda sem dados além das UFs.
 
@@ -54,7 +111,14 @@ controlado pelo acesso ao projeto Supabase.
 - `lib/modulos/fiscal/difal/*.test.ts`: motor com o exemplo de referência exato, parâmetros, auditoria, recuperação e SPED.
 - `tests/db/fis-difal-parametros.test.ts`: privilégios, RLS, papéis e tentativas de contorno (1) a (20) da revisão do PR #46,
   ponta a ponta (banco → motor TS → recálculo no banco → gravação com hash) e reversão.
-- O harness dos testes de banco carrega a extensão `btree_gist`, exigida pela exclusion constraint.
+- O mesmo arquivo cobre a comprovação documental, o bloqueio da NF-e e a extensão `btree_gist`:
+  - instalação no schema `extensions`;
+  - extensão já em `extensions`, ausente, ou em outro schema (para com erro, sem mover);
+  - schema ausente;
+  - exclusion constraint funcionando.
+- O harness reproduz o Supabase nesse ponto: schema `extensions` e `storage.objects` com `updated_at`.
+- `tests/db/fis-difal-concorrencia.pg.test.ts`: duas conexões **reais** de PostgreSQL validando parâmetros sobrepostos ao mesmo
+  tempo. Só roda com `NEO_PG_TESTE_URL`; sem ela, aparece como pulado. Instruções em `docs/fase-1-preparacao/README.md`.
 
 ## Fora desta fase
 

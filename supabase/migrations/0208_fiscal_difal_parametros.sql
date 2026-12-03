@@ -16,19 +16,33 @@
 --  - Vigência sobreposta de validados é barrada por EXCLUSION CONSTRAINT (vale sob concorrência).
 --  - O banco é a âncora do cálculo: seleciona os parâmetros pela operação, monta o snapshot com os registros reais,
 --    recalcula (difal-1) e só grava se o resultado do motor TypeScript for idêntico. Snapshot enviado pelo cliente é ignorado.
---  - Limite conhecido: superusuário do Postgres pode desligar gatilhos; isso está fora do alcance de qualquer migration.
+--  - Documento só comprova depois de CONFERIDO no servidor: o SHA-256 dos bytes do bucket 'fiscal' é calculado por um
+--    componente com acesso ao Storage (Edge Function a construir) e gravado por fis_trib_documento_conferir (só service_role).
+--    O sha256 declarado no registro do documento, sozinho, não vale. Sem conferência, nenhuma validação passa.
+--  - Cálculo como NF-e está BLOQUEADO até a integração F2 (NF-e e XML autorizados vindos do Consistem): só simulação.
+--  - Limites: superusuário e o dono das tabelas (postgres) podem alterar a estrutura e desligar gatilhos; RLS não os
+--    contém. A proteção vale para a aplicação e para a API (anon, authenticated, service_role); o resto depende do
+--    controle de acesso ao projeto Supabase e da revisão das migrations.
 -- Reversão: docs/fase-1-preparacao/0208_reverter.sql (aborta se houver qualquer dado além das 27 UFs).
 -- =========================================================
 
--- btree_gist: igualdade de texto dentro da exclusion constraint da vigência.
+-- btree_gist: igualdade de texto dentro da exclusion constraint da vigência. Fica no schema "extensions" (padrão do
+-- Supabase). Se já estiver instalada em OUTRO schema, a migration para: extensão compartilhada não é movida em silêncio.
+-- [btree_gist:inicio]
 do $$
+declare v_schema text;
 begin
-  if exists (select 1 from pg_namespace where nspname = 'extensions') then
-    create extension if not exists btree_gist with schema extensions;
-  else
-    create extension if not exists btree_gist;
+  select n.nspname into v_schema from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'btree_gist';
+  if v_schema is null then
+    if not exists (select 1 from pg_namespace where nspname = 'extensions') then
+      raise exception '0208: schema "extensions" não existe; crie-o (padrão do Supabase) antes de aplicar.';
+    end if;
+    create extension btree_gist with schema extensions;
+  elsif v_schema <> 'extensions' then
+    raise exception '0208: btree_gist já instalada no schema "%" (esperado "extensions"). Não movo extensão compartilhada: avalie quem a usa e mova com "alter extension btree_gist set schema extensions" antes de aplicar.', v_schema;
   end if;
 end $$;
+-- [btree_gist:fim]
 
 -- 1) UFs ------------------------------------------------------------------------------------------------------------------
 create table fis_trib_ufs (
@@ -68,6 +82,85 @@ create table fis_trib_fontes (
 );
 create trigger trg_fis_trib_fontes_imutavel before update or delete on fis_trib_fontes for each row execute function fn_bloquear_alteracao();
 create trigger trg_aud_fis_trib_fontes after insert on fis_trib_fontes for each row execute function fn_auditoria();
+
+-- 2b) COMPROVAÇÃO DOS DOCUMENTOS ------------------------------------------------------------------------------------------
+-- O banco não lê bytes do Storage, e o sha256 de fis_documentos é declarado por quem registra (qualquer analista pode chamar
+-- fis_documento_registrar com um hash qualquer). A prova é a CONFERÊNCIA: o componente de servidor que lê o bucket baixa o
+-- objeto, calcula o SHA-256 dos bytes e chama fis_trib_documento_conferir. Vale a ÚLTIMA conferência do documento, e só
+-- sobre o MESMO objeto que está hoje no bucket (id e updated_at): arquivo trocado ou apagado depois invalida a prova.
+create table fis_trib_documentos_conferencias (
+  ordem bigint generated always as identity primary key,
+  documento_id uuid not null references fis_documentos(id),
+  bucket text not null check (bucket = 'fiscal'),
+  objeto_nome text not null,
+  objeto_id uuid not null,
+  objeto_atualizado_em timestamptz,
+  sha256_calculado text not null check (sha256_calculado ~ '^[0-9a-f]{64}$'),
+  sha256_registrado text not null,
+  tamanho_bytes bigint not null check (tamanho_bytes > 0),
+  resultado text not null check (resultado in ('confere', 'diverge')),
+  conferido_em timestamptz not null default now(),
+  check ((resultado = 'confere') = (sha256_calculado = sha256_registrado))
+);
+create index idx_fis_trib_doc_conf on fis_trib_documentos_conferencias (documento_id, ordem desc);
+create trigger trg_fis_trib_doc_conf_imutavel before update or delete on fis_trib_documentos_conferencias
+  for each row execute function fn_bloquear_alteracao();
+
+-- Chamada só pelo componente de servidor que leu os bytes (service_role). Divergência também fica registrada.
+create function fis_trib_documento_conferir(p_documento uuid, p_sha256 text, p_tamanho bigint) returns text
+language plpgsql security definer set search_path = public as $$
+declare d fis_documentos; v_obj uuid; v_upd timestamptz; v_res text;
+begin
+  select * into d from fis_documentos where id = p_documento;
+  if d.id is null then raise exception 'Documento não encontrado.'; end if;
+  if d.ficticio or d.arquivo_path is null then raise exception 'Documento fictício ou sem arquivo não é conferido.'; end if;
+  if d.sha256 is null then raise exception 'Documento sem SHA-256 registrado: nada a conferir.'; end if;
+  if coalesce(p_sha256, '') !~ '^[0-9a-f]{64}$' then raise exception 'SHA-256 calculado malformado.'; end if;
+  if coalesce(p_tamanho, 0) <= 0 then raise exception 'Tamanho do arquivo inválido.'; end if;
+  select id, updated_at into v_obj, v_upd from storage.objects where bucket_id = 'fiscal' and name = d.arquivo_path;
+  if v_obj is null then raise exception 'Arquivo do documento não existe no bucket fiscal.'; end if;
+  v_res := case when p_sha256 = d.sha256 then 'confere' else 'diverge' end;
+  insert into fis_trib_documentos_conferencias (documento_id, bucket, objeto_nome, objeto_id, objeto_atualizado_em,
+                                                sha256_calculado, sha256_registrado, tamanho_bytes, resultado)
+  values (d.id, 'fiscal', d.arquivo_path, v_obj, v_upd, p_sha256, d.sha256, p_tamanho, v_res);
+  return v_res;
+end $$;
+
+-- Motivo pelo qual o documento NÃO comprova hoje (nulo = comprova). Usada na validação e para reconferir depois.
+create function fis_trib_documento_pendencia(p_documento uuid) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare d fis_documentos; c fis_trib_documentos_conferencias; v_obj uuid; v_upd timestamptz;
+begin
+  select * into d from fis_documentos where id = p_documento;
+  if d.id is null then return 'Documento não encontrado.'; end if;
+  perform fis_exigir('ler', d.empresa_id);
+  if d.ficticio then return 'Documento fictício não comprova.'; end if;
+  if d.situacao <> 'vigente' then return format('Documento %s.', d.situacao); end if;
+  if d.arquivo_path is null then return 'Documento sem arquivo.'; end if;
+  if d.sha256 is null then return 'Documento sem SHA-256 registrado.'; end if;
+  select id, updated_at into v_obj, v_upd from storage.objects where bucket_id = 'fiscal' and name = d.arquivo_path;
+  if v_obj is null then return 'Arquivo ausente do bucket fiscal.'; end if;
+  select * into c from fis_trib_documentos_conferencias where documento_id = d.id order by ordem desc limit 1;
+  if c.ordem is null then return 'Bytes do arquivo ainda não conferidos no servidor.'; end if;
+  if c.resultado <> 'confere' then return 'SHA-256 dos bytes não confere com o registrado.'; end if;
+  if c.objeto_id <> v_obj or c.objeto_atualizado_em is distinct from v_upd or c.objeto_nome <> d.arquivo_path then
+    return 'Arquivo mudou no bucket depois da conferência.';
+  end if;
+  return null;
+end $$;
+
+-- Documento que comprovou uma validação não é substituído nem arquivado (é a prova). Apagar já é proibido (0201).
+create function fis_trib_documento_em_uso() returns trigger language plpgsql set search_path = public as $$
+begin
+  if new.situacao is distinct from old.situacao and exists (
+       select 1 from fis_trib_fontes f join fis_trib_parametros_fontes v on v.fonte_id = f.id and v.papel = 'validacao'
+        where f.documento_id = old.id) then
+    raise exception 'Documento usado na validação de parâmetro tributário não é substituído nem arquivado: é a prova da validação.';
+  end if;
+  return new;
+end $$;
+create trigger trg_fis_documentos_trib_em_uso before update of situacao on fis_documentos
+  for each row execute function fis_trib_documento_em_uso();
 
 -- 3) PARÂMETROS -----------------------------------------------------------------------------------------------------------
 create type fis_trib_status as enum ('pesquisada', 'pendente', 'controvertida', 'validada', 'revogada');
@@ -159,10 +252,9 @@ begin
       raise exception 'Validação sem autoria ou evidência.';
     end if;
     if not exists (select 1 from fis_trib_parametros_fontes v join fis_trib_fontes f on f.id = v.fonte_id
-                    join fis_documentos d on d.id = f.documento_id
                     where v.parametro_id = new.id and v.papel = 'validacao' and v.vinculado_por = auth.uid()
-                      and d.situacao = 'vigente' and not d.ficticio and d.arquivo_path is not null) then
-      raise exception 'A validação exige fonte com documento anexado.';
+                      and f.documento_id is not null and fis_trib_documento_pendencia(f.documento_id) is null) then
+      raise exception 'A validação exige fonte com documento comprovado (arquivo no bucket fiscal com SHA-256 conferido).';
     end if;
   else
     -- quem validou, quando e com que evidência ficam como estavam (nulos se nunca validado; preservados na revogação)
@@ -322,7 +414,9 @@ create table fis_difal_calculos (
   calculado_por uuid not null references perfis(id),
   calculado_em timestamptz not null default now(),
   check ((contexto = 'nfe') = (chave_nfe is not null)),
-  check (contexto = 'simulacao' or not provisorio)
+  check (contexto = 'simulacao' or not provisorio),
+  -- NF-e só com a integração F2 (docs/modulos/fiscal-difal.md, "Contrato da F2"): até lá, nenhum cálculo é gravado como NF-e
+  constraint fis_difal_calculos_so_simulacao check (contexto = 'simulacao')
 );
 create trigger trg_fis_difal_calculos_imutavel before update or delete on fis_difal_calculos for each row execute function fn_bloquear_alteracao();
 
@@ -337,6 +431,7 @@ $$;
 create function fis_difal_calculos_conferir() returns trigger language plpgsql set search_path = public as $$
 declare m jsonb;
 begin
+  if new.contexto = 'nfe' then raise exception 'Cálculo como NF-e bloqueado até a integração F2 com o Consistem: use simulação.'; end if;
   if auth.uid() is null or new.calculado_por is distinct from auth.uid() or new.calculado_em is distinct from now() then
     raise exception 'Cálculo só por usuário identificado, pela função do módulo.';
   end if;
@@ -408,7 +503,7 @@ end $$;
 -- Validação humana do contador: papel "contador" + evidência + fonte com documento anexado. A fonte usada fica registrada.
 create function fis_trib_parametro_validar(p_id uuid, p_fonte uuid, p_evidencia text) returns void
 language plpgsql security definer set search_path = public as $$
-declare r fis_trib_parametros; f fis_trib_fontes; d fis_documentos;
+declare r fis_trib_parametros; f fis_trib_fontes; d fis_documentos; c fis_trib_documentos_conferencias; v_pend text;
 begin
   if auth.uid() is null or fis_papel_atual() is distinct from 'contador' then raise exception 'Somente o contador valida parâmetros tributários.'; end if;
   select * into r from fis_trib_parametros where id = p_id for update;
@@ -419,10 +514,14 @@ begin
   if f.id is null or d.id is null or d.situacao <> 'vigente' or d.ficticio or d.arquivo_path is null then
     raise exception 'A validação exige fonte com documento anexado (cópia da norma publicada, parecer ou resposta).';
   end if;
+  v_pend := fis_trib_documento_pendencia(d.id);
+  if v_pend is not null then raise exception 'A validação exige documento comprovado: %', v_pend; end if;
+  select * into c from fis_trib_documentos_conferencias where documento_id = d.id order by ordem desc limit 1;
   if length(trim(coalesce(p_evidencia, ''))) < 5 then raise exception 'Descreva a evidência da validação.'; end if;
   insert into fis_trib_parametros_fontes (parametro_id, fonte_id, papel, vinculado_por) values (p_id, p_fonte, 'validacao', auth.uid());
   perform fis_registrar_decisao('trib_parametro', p_id, null, 'validada', p_evidencia,
-    jsonb_build_object('fonte', f.id, 'tipo', f.tipo, 'natureza', f.natureza, 'referencia', f.referencia, 'documento', d.id, 'sha256', d.sha256));
+    jsonb_build_object('fonte', f.id, 'tipo', f.tipo, 'natureza', f.natureza, 'referencia', f.referencia, 'documento', d.id, 'sha256', d.sha256,
+                       'bucket', c.bucket, 'caminho', c.objeto_nome, 'objeto', c.objeto_id, 'conferencia', c.ordem, 'conferido_em', c.conferido_em));
   begin
     update fis_trib_parametros set status = 'validada', validado_por = auth.uid(), validado_em = now(),
            validacao_evidencia = trim(p_evidencia), alterado_por = auth.uid(), alterado_em = now()
@@ -438,6 +537,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_m jsonb; v_c fis_difal_calculos;
 begin
   perform fis_exigir('lancar');
+  if p ->> 'contexto' = 'nfe' then raise exception 'Cálculo como NF-e bloqueado até a integração F2 com o Consistem: use simulação.'; end if;
   if coalesce(p ->> 'versao_motor', '') <> 'difal-1' then raise exception 'Versão do motor não suportada: %.', p ->> 'versao_motor'; end if;
   v_m := fis_difal_montar(p ->> 'contexto', p -> 'entrada');
   if (p -> 'resultado') is distinct from (v_m -> 'resultado') then
@@ -478,12 +578,15 @@ create policy fis_trib_fontes_ler on fis_trib_fontes for select to authenticated
 create policy fis_trib_parametros_ler on fis_trib_parametros for select to authenticated using (fis_pode('ler'));
 create policy fis_trib_parametros_fontes_ler on fis_trib_parametros_fontes for select to authenticated using (fis_pode('ler'));
 create policy fis_difal_calculos_ler on fis_difal_calculos for select to authenticated using (fis_pode('ler'));
+alter table fis_trib_documentos_conferencias enable row level security;
+create policy fis_trib_doc_conf_ler on fis_trib_documentos_conferencias for select to authenticated
+  using (exists (select 1 from fis_documentos d where d.id = documento_id));
 
 -- Tabelas: só leitura para quem não é dono (inclusive service_role, que ignora RLS). Escrita só pelas funções abaixo.
-revoke all on fis_trib_ufs, fis_trib_fontes, fis_trib_parametros, fis_trib_parametros_fontes, fis_difal_calculos
-  from public, anon, authenticated, service_role;
-grant select on fis_trib_ufs, fis_trib_fontes, fis_trib_parametros, fis_trib_parametros_fontes, fis_difal_calculos
-  to authenticated, service_role;
+revoke all on fis_trib_ufs, fis_trib_fontes, fis_trib_parametros, fis_trib_parametros_fontes, fis_difal_calculos,
+  fis_trib_documentos_conferencias from public, anon, authenticated, service_role;
+grant select on fis_trib_ufs, fis_trib_fontes, fis_trib_parametros, fis_trib_parametros_fontes, fis_difal_calculos,
+  fis_trib_documentos_conferencias to authenticated, service_role;
 
 do $$
 declare f text;
@@ -492,14 +595,17 @@ begin
   foreach f in array array['fis_trib_decisao_nesta_transacao(uuid, text)', 'fis_trib_parametros_regras()', 'fis_trib_parametro_tem_fonte()',
     'fis_difal_calcular(bigint, numeric, numeric, numeric, text, boolean)', 'fis_trib_vigente(text, text, text, date, boolean)',
     'fis_trib_parametro_json(fis_trib_parametros)', 'fis_difal_montar(text, jsonb)', 'fis_difal_hash(fis_difal_calculos)',
-    'fis_difal_calculos_conferir()'] loop
+    'fis_difal_calculos_conferir()', 'fis_trib_documento_em_uso()'] loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', f);
   end loop;
   -- do módulo: só usuário logado (o papel é conferido dentro); service_role não precisa de nenhuma
   foreach f in array array['fis_trib_fonte_registrar(jsonb)', 'fis_trib_parametro_registrar(jsonb)',
     'fis_trib_parametro_status(uuid, fis_trib_status, text)', 'fis_trib_parametro_validar(uuid, uuid, text)',
-    'fis_difal_calculo_registrar(jsonb)', 'fis_difal_calculo_integro(uuid)'] loop
+    'fis_difal_calculo_registrar(jsonb)', 'fis_difal_calculo_integro(uuid)', 'fis_trib_documento_pendencia(uuid)'] loop
     execute format('revoke all on function %s from public, anon, service_role', f);
     execute format('grant execute on function %s to authenticated', f);
   end loop;
+  -- conferência dos bytes: só o componente de servidor que lê o bucket (service_role); usuário nenhum declara o hash conferido
+  revoke all on function fis_trib_documento_conferir(uuid, text, bigint) from public, anon, authenticated;
+  grant execute on function fis_trib_documento_conferir(uuid, text, bigint) to service_role;
 end $$;

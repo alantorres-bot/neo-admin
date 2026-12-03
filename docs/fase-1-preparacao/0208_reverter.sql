@@ -1,5 +1,5 @@
 -- Reversão da migration 0208. ABORTA (nada é apagado) se existir qualquer fonte, parâmetro, vínculo, cálculo ou decisão de
--- parâmetro: são evidências (regra global 4). As 27 UFs são estruturais e não impedem a reversão.
+-- parâmetro, ou conferência de documento: são evidências (regra global 4). As 27 UFs são estruturais e não impedem a reversão.
 -- A extensão btree_gist fica instalada (pode ser usada por outros objetos).
 do $$
 declare v_dados text;
@@ -9,6 +9,7 @@ begin
     union all select 'fis_trib_parametros', count(*) from fis_trib_parametros
     union all select 'fis_trib_parametros_fontes', count(*) from fis_trib_parametros_fontes
     union all select 'fis_difal_calculos', count(*) from fis_difal_calculos
+    union all select 'fis_trib_documentos_conferencias', count(*) from fis_trib_documentos_conferencias
     union all select 'fis_decisoes (trib_parametro)', count(*) from fis_decisoes where alvo = 'trib_parametro'
   ) x where n > 0;
   if v_dados is not null then
@@ -29,12 +30,17 @@ begin
   drop function fis_trib_parametro_json(fis_trib_parametros);
   drop function fis_trib_vigente(text, text, text, date, boolean);
   drop function fis_difal_calcular(bigint, numeric, numeric, numeric, text, boolean);
+  drop trigger trg_fis_documentos_trib_em_uso on fis_documentos;
+  drop function fis_trib_documento_em_uso();
   drop table fis_trib_parametros_fontes;
   drop table fis_trib_parametros;
   drop function fis_trib_parametro_tem_fonte();
   drop function fis_trib_parametros_regras();
   drop function fis_trib_decisao_nesta_transacao(uuid, text);
   drop type fis_trib_status;
+  drop function fis_trib_documento_pendencia(uuid);
+  drop function fis_trib_documento_conferir(uuid, text, bigint);
+  drop table fis_trib_documentos_conferencias;
   drop table fis_trib_fontes;
   drop table fis_trib_ufs;
 end $$;

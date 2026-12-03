@@ -3,7 +3,12 @@
 Situação em 02/12/2026: **D-1 aprovada pelo Alan** (`docs/modulos/fiscal-difal.md`).
 - A migration está ativada em `supabase/migrations/0208_fiscal_difal_parametros.sql` e testada em PGlite.
 - Ainda **não foi aplicada em produção**: aplicar e registrar é tarefa do Alan, depois do merge.
-- A migration usa a extensão `btree_gist` (exclusion constraint). No Supabase ela é criada no schema `extensions`.
+- A migration usa a extensão `btree_gist` (exclusion constraint) no schema `extensions`. Se ela já existir em outro schema, a
+  migration para com erro e não a move. Antes de aplicar, conferir com
+  `select extnamespace::regnamespace from pg_extension where extname = 'btree_gist'`.
+- **Validação de parâmetros bloqueada em produção** até existir a Edge Function que confere os bytes dos documentos
+  (`docs/modulos/fiscal-difal.md`, "Comprovação dos documentos").
+- **Cálculo como NF-e bloqueado** até a F2 (contrato em `docs/modulos/fiscal-difal.md`).
 - Decisões de segurança: `docs/modulos/fiscal-difal.md`, "Segurança: fronteira de confiança".
 - A especificação vigente está em `docs/modulos/fiscal-difal.md`.
 - Este arquivo guarda o levantamento e os desenhos de F2 e F6.
@@ -42,6 +47,27 @@ Não existe no Neo Admin nada de DIFAL, `ICMSUFDest` ou `indIEDest` (busca em `l
 | Tabelas de NF (F2): `fis_nfe_saida`, `fis_nfe_saida_itens` | desenho no §4 | P1, P2 e P4 do Consistem |
 | Carga do painel da Fase 0 em `fis_tarefas` | `../fase-0-painel-pendencias.md` | autorização de escrita em produção |
 | Recuperação por competência (tabela `fis_pc_competencias` com os estados de `recuperacao.ts`) | §5 | D-4 + primeiros arquivos do contador |
+
+## 3a. Teste de concorrência em PostgreSQL real (preparado, ainda não executado)
+
+O PGlite tem uma única conexão, então ali a concorrência só é coberta indiretamente: a exclusion constraint existe e barra a
+sobreposição em sequência. O teste `tests/db/fis-difal-concorrencia.pg.test.ts` abre **duas sessões `psql`**:
+- a primeira valida e segura a transação por 3 s;
+- a segunda tenta validar o parâmetro sobreposto.
+
+O esperado é que a segunda espere, falhe com "vigência sobreposta" e que só um parâmetro fique validado. O teste também cobre o
+caso em que a primeira desiste (`rollback`) e a segunda conclui.
+
+Para rodar (PostgreSQL 17+ local com a extensão `btree_gist`; o banco precisa ser descartável e vazio, com nome terminado em `_teste`):
+
+```
+createdb neo_teste
+NEO_PG_TESTE_URL=postgres://postgres:SENHA@localhost:5432/neo_teste NEO_PSQL=psql npx vitest run tests/db/fis-difal-concorrencia.pg.test.ts
+dropdb neo_teste
+```
+
+O teste aplica o preparo do harness e todas as migrations nesse banco. Nunca usar a URL de produção: o teste recusa banco cujo
+nome não termine em `_teste` e banco que não esteja vazio.
 
 ## 4. Desenho da F2: ingestão de NF-e (sem sincronização real)
 

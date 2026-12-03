@@ -1,18 +1,28 @@
 // 0208: base tributária do DIFAL — validação só do contador, imutabilidade, cálculo reproduzido pelo banco, reversão travada.
 // TODOS OS VALORES SÃO FICTÍCIOS: as UFs são reais só porque a chave estrangeira exige; nenhum percentual/método é real.
 import { beforeAll, describe, expect, it } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PGlite } from "@electric-sql/pglite";
-import { como, criarBanco, novoUsuario, type Linha } from "./harness";
+import { PGlite as PGliteClasse } from "@electric-sql/pglite";
+import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
+import { como, criarBanco, novoUsuario, PREPARO_SUPABASE, type Linha } from "./harness";
 import { calcularComParametros, parametroDaLinha, registroDoCalculo, type LinhaParametro, type Operacao } from "@/lib/modulos/fiscal/difal/parametros";
 
 const REVERTER = readFileSync(join(process.cwd(), "docs", "fase-1-preparacao", "0208_reverter.sql"), "utf8");
-const TABELAS = ["fis_trib_ufs", "fis_trib_fontes", "fis_trib_parametros", "fis_trib_parametros_fontes", "fis_difal_calculos"];
+const MIGRATION = readFileSync(join(process.cwd(), "supabase", "migrations", "0208_fiscal_difal_parametros.sql"), "utf8");
+const BLOCO_EXTENSAO = MIGRATION.slice(MIGRATION.indexOf("-- [btree_gist:inicio]"), MIGRATION.indexOf("-- [btree_gist:fim]"));
+const TABELAS = ["fis_trib_ufs", "fis_trib_fontes", "fis_trib_parametros", "fis_trib_parametros_fontes", "fis_difal_calculos", "fis_trib_documentos_conferencias"];
+
+// Bytes FICTÍCIOS do "arquivo" de teste e o SHA-256 deles, calculado aqui como o faria o componente de servidor que lê o bucket.
+const BYTES = Buffer.from("Documento FICTICIO de teste da 0208 - nao e norma nem parecer real");
+const HASH = createHash("sha256").update(BYTES).digest("hex");
 
 let db: PGlite;
 let admin: string, leitor: string, analista: string, revisor: string, contador: string;
 let fonteSemDoc: string, fonteComDoc: string, fonteLei: string;
+let empresa: string;
 const q = (sql: string, p: unknown[] = []) => db.query<Linha>(sql, p);
 const j = (o: unknown) => JSON.stringify(o);
 const rpc = async (quem: string, sql: string, p: unknown[] = []) => (await como(db, quem, () => q(sql, p))).rows[0]?.r;
@@ -24,6 +34,23 @@ async function comoDono<T>(uid: string | null, fn: () => Promise<T>): Promise<T>
     await q(`select set_config('request.jwt.claim.sub', '', false)`);
   }
 }
+
+/** Documento fiscal com objeto no bucket e conferência do servidor; cada passo pode ser omitido para testar a recusa. */
+async function novoDoc(o: { bucket?: string | null; sha256?: string | null; conferir?: string | false; situacao?: string } = {}) {
+  const caminho = `fiscal.creditos/${empresa}/${randomUUID()}-fonte.pdf`;
+  const sha = o.sha256 === undefined ? HASH : o.sha256;
+  const id = (await q(`insert into fis_documentos (tipo, titulo, empresa_id, arquivo_path, nome_arquivo, tamanho_bytes, sha256, situacao)
+    values ('parecer', 'Documento fictício', $1, $2, 'fonte.pdf', $3, $4, $5) returning id`, [empresa, caminho, BYTES.length, sha, o.situacao ?? "vigente"])).rows[0].id;
+  const bucket = o.bucket === undefined ? "fiscal" : o.bucket;
+  if (bucket) await q(`insert into storage.objects (bucket_id, name, owner) values ($1, $2, $3)`, [bucket, caminho, analista]);
+  if (o.conferir !== false && bucket === "fiscal" && sha) await conferir(id, o.conferir ?? HASH);
+  return { id, caminho };
+}
+const conferir = (doc: string, sha: string, tamanho = BYTES.length) =>
+  como(db, "service", () => q(`select fis_trib_documento_conferir($1, $2, $3) r`, [doc, sha, tamanho])).then((r) => r.rows[0].r);
+const fonteDe = (doc: string, tipo = "parecer") =>
+  rpc(analista, `select fis_trib_fonte_registrar($1::jsonb) r`, [j({ tipo, referencia: "Fonte fictícia de teste", documento_id: doc })]);
+const pendencia = (doc: string) => rpc(leitor, `select fis_trib_documento_pendencia($1) r`, [doc]);
 
 const registrar = (quem: string, x: object) =>
   rpc(quem, `select fis_trib_parametro_registrar($1::jsonb) r`, [j({ uf: "PB", tipo: "aliquota_interna", percentual: 20, vigencia_inicio: "2024-01-01", fontes: [fonteSemDoc], ...x })]);
@@ -54,8 +81,9 @@ beforeAll(async () => {
   revisor = await novoUsuario(db, "revisor@neo.com", { fiscal: "gestor" });
   contador = await novoUsuario(db, "contador@neo.com", { fiscal: "gestor" });
   await como(db, admin, () => q(`select fis_definir_membro($1, 'contador', null)`, [contador]));
-  const empresa = (await q(`insert into empresas (razao_social, nome_curto, cnpj) values ('Empresa Teste (FICTÍCIA)', 'T', '11.222.333/0001-81') returning id`)).rows[0].id;
-  const doc = (await q(`insert into fis_documentos (tipo, titulo, empresa_id, arquivo_path, nome_arquivo, sha256) values ('parecer', 'Documento fictício', $1, 'teste/fonte.pdf', 'fonte.pdf', $2) returning id`, [empresa, "a".repeat(64)])).rows[0].id;
+  empresa = (await q(`insert into empresas (razao_social, nome_curto, cnpj) values ('Empresa Teste (FICTÍCIA)', 'T', '11.222.333/0001-81') returning id`)).rows[0].id;
+  await q(`insert into storage.buckets (id, name) values ('outro', 'outro')`);
+  const { id: doc } = await novoDoc();
   const docFicticio = (await q(`insert into fis_documentos (tipo, titulo, empresa_id, ficticio) values ('parecer', 'Demonstração', $1, true) returning id`, [empresa])).rows[0].id;
   fonteSemDoc = await rpc(analista, `select fis_trib_fonte_registrar($1::jsonb) r`, [j({ tipo: "portal_sefaz", referencia: "Portal (teste, fictício)", url: "https://exemplo.invalid" })]);
   fonteComDoc = await rpc(analista, `select fis_trib_fonte_registrar($1::jsonb) r`, [j({ tipo: "resposta_contador", referencia: "Resposta do contador (teste, fictícia)", documento_id: doc })]);
@@ -146,7 +174,7 @@ describe("0208: validação exclusiva do contador", () => {
     expect(await linha(id)).toMatchObject({ st: "validada", validado_por: contador, validacao_evidencia: "Conferido na norma (teste)" });
     const dec = (await q(`select decisao, usuario_id, justificativa, dados from fis_decisoes where alvo = 'trib_parametro' and alvo_id = $1 order by id`, [id])).rows;
     expect(dec.map((d) => d.decisao)).toEqual(["cadastrado", "validada"]);
-    expect(dec[1]).toMatchObject({ usuario_id: contador, dados: { fonte: fonteLei, natureza: "normativa", sha256: "a".repeat(64) } });
+    expect(dec[1]).toMatchObject({ usuario_id: contador, dados: { fonte: fonteLei, natureza: "normativa", sha256: HASH, bucket: "fiscal" } });
     expect((await q(`select papel, vinculado_por from fis_trib_parametros_fontes where parametro_id = $1 and fonte_id = $2`, [id, fonteLei])).rows).toEqual([{ papel: "validacao", vinculado_por: contador }]);
   });
 });
@@ -214,10 +242,10 @@ describe("0208: cálculo com snapshot montado pelo banco", () => {
   });
 
   it("ponta a ponta: parâmetros validados → motor TS → banco recalcula, monta snapshot real e grava com hash íntegro", async () => {
-    const o = op("SE", { nfJaEmitida: true });
+    const o = op("SE");
     const calc = calcularComParametros(await lerParametros("SE"), o);
     if (!calc.ok) throw new Error(calc.erro);
-    const id = await registrarCalculo(analista, registroDoCalculo(calc, o, "nfe", "5".repeat(44)));
+    const id = await registrarCalculo(analista, registroDoCalculo(calc, o));
     const g = (await q(`select provisorio, resultado, parametros from fis_difal_calculos where id = $1`, [id])).rows[0];
     expect(g.provisorio).toBe(false);
     expect(g.resultado).toMatchObject({ difalCentavos: 916_456, fcpCentavos: 222_785 });
@@ -270,22 +298,22 @@ describe("0208: cálculo com snapshot montado pelo banco", () => {
     expect(calcularComParametros(await lerParametros("AM"), op("AM"), { simulacao: true })).toMatchObject({ ok: false, erro: expect.stringMatching(/fcp_no_divisor/) });
   });
 
-  it("(14)(17) parâmetros não validados: simulação grava provisório; NF é recusada", async () => {
+  it("(14)(17) parâmetros não validados: simulação grava provisório; NF-e é recusada", async () => {
     const o = op("RR");
     const sim = calcularComParametros(await lerParametros("RR"), o, { simulacao: true });
     if (!sim.ok) throw new Error(sim.erro);
     const id = await registrarCalculo(analista, registroDoCalculo(sim, o));
     expect((await q(`select provisorio from fis_difal_calculos where id = $1`, [id])).rows[0].provisorio).toBe(true);
-    await expect(registrarCalculo(analista, registroDoCalculo(sim, o, "nfe", "6".repeat(44)))).rejects.toThrow(/sem parâmetro validado/);
+    await expect(registrarCalculo(analista, registroDoCalculo(sim, o, "nfe", "6".repeat(44)))).rejects.toThrow(/NF-e bloqueado/);
   });
 
-  it("M1 sem fcp_no_divisor calcula; M2 sobre NF é recusado", async () => {
+  it("M1 sem fcp_no_divisor calcula; M2 sobre NF emitida é recusado (simulação de NF já emitida)", async () => {
     const o = op("TO");
     const calc = calcularComParametros(await lerParametros("TO"), o);
     if (!calc.ok) throw new Error(calc.erro);
     expect(await registrarCalculo(analista, registroDoCalculo(calc, o))).toBeTruthy();
     await conjunto("AC", "M2", null, true);
-    await expect(registrarCalculo(analista, { contexto: "nfe", chave_nfe: "7".repeat(44), entrada: op("AC"), resultado: {}, versao_motor: "difal-1" })).rejects.toThrow(/já emitida/);
+    await expect(registrarCalculo(analista, { contexto: "simulacao", entrada: op("AC", { nfJaEmitida: true }), resultado: {}, versao_motor: "difal-1" })).rejects.toThrow(/já emitida/);
   });
 
   it("cálculo gravado é imutável", async () => {
@@ -293,10 +321,178 @@ describe("0208: cálculo com snapshot montado pelo banco", () => {
   });
 });
 
+describe("0208: comprovação efetiva do documento", () => {
+  let param: string;
+  let ano = 2040; // um ano fechado por parâmetro: nenhum se sobrepõe ao outro
+  const novoParam = async () => { ano++; return (param = await registrar(analista, { uf: "PI", vigencia_inicio: `${ano}-01-01`, vigencia_fim: `${ano}-12-31` })); };
+  const validarCom = async (doc: string) => validar(contador, await novoParam(), await fonteDe(doc));
+
+  it("documento inexistente: não vira fonte nem é conferido", async () => {
+    const falso = randomUUID();
+    await expect(fonteDe(falso)).rejects.toThrow(/Documento da fonte inválido/);
+    await expect(conferir(falso, HASH)).rejects.toThrow(/não encontrado/);
+  });
+  it("caminho inexistente no Storage: conferência recusada e validação bloqueada", async () => {
+    const { id } = await novoDoc({ bucket: null });
+    await expect(conferir(id, HASH)).rejects.toThrow(/não existe no bucket fiscal/);
+    expect(await pendencia(id)).toMatch(/ausente do bucket/);
+    await expect(validarCom(id)).rejects.toThrow(/documento comprovado: Arquivo ausente/);
+  });
+  it("bucket incorreto: o mesmo caminho em outro bucket não comprova", async () => {
+    const { id } = await novoDoc({ bucket: "outro" });
+    await expect(conferir(id, HASH)).rejects.toThrow(/não existe no bucket fiscal/);
+    await expect(validarCom(id)).rejects.toThrow(/Arquivo ausente do bucket fiscal/);
+  });
+  it("hash nulo: nada a conferir, validação bloqueada", async () => {
+    const { id } = await novoDoc({ sha256: null });
+    await expect(conferir(id, HASH)).rejects.toThrow(/sem SHA-256/);
+    await expect(validarCom(id)).rejects.toThrow(/sem SHA-256/);
+  });
+  it("hash malformado: o registro recusa; a conferência recusa hash calculado malformado", async () => {
+    await expect(novoDoc({ sha256: "XYZ" })).rejects.toThrow(/check/);
+    const { id } = await novoDoc({ conferir: false });
+    await expect(conferir(id, "A".repeat(64))).rejects.toThrow(/malformado/);
+    await expect(conferir(id, "")).rejects.toThrow(/malformado/);
+  });
+  it("hash bem formado mas diferente dos bytes: conferência registra divergência e a validação é bloqueada", async () => {
+    const { id } = await novoDoc({ conferir: createHash("sha256").update("outros bytes").digest("hex") });
+    expect((await q(`select resultado from fis_trib_documentos_conferencias where documento_id = $1`, [id])).rows).toEqual([{ resultado: "diverge" }]);
+    await expect(validarCom(id)).rejects.toThrow(/não confere/);
+  });
+  it("sem conferência no servidor (hash só declarado no registro): validação bloqueada", async () => {
+    const { id } = await novoDoc({ conferir: false });
+    expect(await pendencia(id)).toMatch(/não conferidos/);
+    await expect(validarCom(id)).rejects.toThrow(/não conferidos/);
+  });
+  it("só o componente de servidor (service_role) grava conferência; usuário nenhum, nem o contador", async () => {
+    const { id } = await novoDoc({ conferir: false });
+    for (const quem of [analista, contador, admin]) {
+      await expect(como(db, quem, () => q(`select fis_trib_documento_conferir($1, $2, 1)`, [id, HASH]))).rejects.toThrow(/permission denied/);
+    }
+    await expect(como(db, contador, () => q(`insert into fis_trib_documentos_conferencias (documento_id, bucket, objeto_nome, objeto_id, sha256_calculado, sha256_registrado, tamanho_bytes, resultado)
+      values ($1, 'fiscal', 'x', $2, $3, $3, 1, 'confere')`, [id, randomUUID(), HASH]))).rejects.toThrow(/permission denied/);
+  });
+  it("documento fictício e documento arquivado não comprovam", async () => {
+    const fict = (await q(`insert into fis_documentos (tipo, titulo, empresa_id, ficticio) values ('parecer', 'Demonstração', $1, true) returning id`, [empresa])).rows[0].id;
+    await expect(conferir(fict, HASH)).rejects.toThrow(/fictício/);
+    expect(await pendencia(fict)).toMatch(/fictício/);
+    const { id } = await novoDoc();
+    const fonte = await fonteDe(id);
+    await rpc(revisor, `select fis_documento_arquivar($1, $2) r`, [id, "Arquivado no teste (fictício)"]);
+    expect(await pendencia(id)).toMatch(/arquivado/);
+    await expect(validar(contador, await novoParam(), fonte)).rejects.toThrow(/documento anexado/);
+    await expect(fonteDe(id)).rejects.toThrow(/Documento da fonte inválido/);
+  });
+  it("documento com bytes conferidos: valida e grava bucket, caminho, objeto e conferência na decisão", async () => {
+    const { id, caminho } = await novoDoc();
+    expect(await pendencia(id)).toBeNull();
+    await validarCom(id);
+    expect((await linha(param)).st).toBe("validada");
+    const dec = (await q(`select dados from fis_decisoes where alvo_id = $1 and decisao = 'validada'`, [param])).rows[0].dados;
+    expect(dec).toMatchObject({ documento: id, sha256: HASH, bucket: "fiscal", caminho });
+    expect(dec.conferencia).toBeTruthy();
+  });
+  it("substituição do arquivo depois da validação: nova versão e arquivamento recusados; troca física no bucket é detectada", async () => {
+    const { id, caminho } = await novoDoc();
+    await validarCom(id);
+    await expect(rpc(analista, `select fis_documento_registrar($1::jsonb) r`, [j({ empresa_id: empresa, substitui_id: id, motivo_substituicao: "Trocar a prova (teste)",
+      arquivo_path: `fiscal.creditos/${empresa}/${randomUUID()}-v2.pdf`, sha256: HASH })])).rejects.toThrow(/prova da validação/);
+    await expect(rpc(revisor, `select fis_documento_arquivar($1, $2) r`, [id, "Arquivar a prova (teste)"])).rejects.toThrow(/prova da validação/);
+    await expect(comoDono(contador, () => q(`update fis_documentos set sha256 = $2 where id = $1`, [id, "b".repeat(64)]))).rejects.toThrow(/não muda/);
+    // usuário da API não sobrescreve o objeto (sem política de update no bucket)
+    const r = await como(db, analista, () => q(`update storage.objects set updated_at = now() + interval '1 day' where name = $1`, [caminho]));
+    expect(r.affectedRows ?? 0).toBe(0);
+    expect(await pendencia(id)).toBeNull();
+    // quem ignora as políticas (service_role/admin do projeto) consegue trocar o objeto: a prova deixa de valer e isso aparece
+    await como(db, "service", () => q(`update storage.objects set updated_at = now() + interval '1 day' where name = $1`, [caminho]));
+    expect(await pendencia(id)).toMatch(/mudou no bucket/);
+  });
+  it("exclusão do arquivo: registro do documento não se apaga; usuário da API não apaga o objeto; exclusão pelo serviço é detectada", async () => {
+    const { id, caminho } = await novoDoc();
+    await validarCom(id);
+    await expect(comoDono(contador, () => q(`delete from fis_documentos where id = $1`, [id]))).rejects.toThrow();
+    const r = await como(db, analista, () => q(`delete from storage.objects where name = $1`, [caminho]));
+    expect(r.affectedRows ?? 0).toBe(0);
+    expect(await pendencia(id)).toBeNull();
+    await como(db, "service", () => q(`delete from storage.objects where name = $1`, [caminho]));
+    expect(await pendencia(id)).toMatch(/ausente do bucket/);
+    // apagar e reenviar com o mesmo nome gera outro objeto: também não comprova
+    await q(`insert into storage.objects (bucket_id, name, owner) values ('fiscal', $1, $2)`, [caminho, analista]);
+    expect(await pendencia(id)).toMatch(/mudou no bucket/);
+  });
+  it("vínculo, fonte e conferência não mudam depois da validação", async () => {
+    const { id } = await novoDoc();
+    await validarCom(id);
+    await expect(comoDono(contador, () => q(`update fis_trib_parametros_fontes set fonte_id = $2 where parametro_id = $1`, [param, fonteSemDoc]))).rejects.toThrow(/imutáveis/);
+    await expect(comoDono(contador, () => q(`delete from fis_trib_parametros_fontes where parametro_id = $1 and papel = 'validacao'`, [param]))).rejects.toThrow(/imutáveis/);
+    await expect(comoDono(contador, () => q(`update fis_trib_documentos_conferencias set resultado = 'diverge' where documento_id = $1`, [id]))).rejects.toThrow(/imutáveis/);
+    await expect(como(db, "service", () => q(`delete from fis_trib_documentos_conferencias where documento_id = $1`, [id]))).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("0208: NF-e bloqueada até a F2", () => {
+  const entrada = { uf: "SE", ncm: "76109000", data: "2026-05-10", valorCentavos: 10_000_000, aliquotaInterestadual: 12 };
+  it("simulação continua gravando", async () => {
+    const calc = calcularComParametros(await lerParametros("SE"), entrada);
+    if (!calc.ok) throw new Error(calc.erro);
+    expect(await registrarCalculo(analista, registroDoCalculo(calc, entrada))).toBeTruthy();
+  });
+  it("contexto NF-e com chave de 44 dígitos inventada é recusado pela função, mesmo com resultado correto e parâmetros validados", async () => {
+    const calc = calcularComParametros(await lerParametros("SE"), { ...entrada, nfJaEmitida: true });
+    if (!calc.ok) throw new Error(calc.erro);
+    await expect(registrarCalculo(analista, registroDoCalculo(calc, { ...entrada, nfJaEmitida: true }, "nfe", "51".padEnd(44, "0")))).rejects.toThrow(/NF-e bloqueado/);
+  });
+  it("a recusa está no banco: escrita direta do dono também é barrada (gatilho e constraint)", async () => {
+    await expect(comoDono(analista, () => q(`insert into fis_difal_calculos (contexto, chave_nfe, entrada, parametros, resultado, provisorio, versao_motor, integridade_sha256, calculado_por)
+      values ('nfe', $1, '{}', '{}', '{}', false, 'difal-1', $2, $3)`, ["5".repeat(44), "b".repeat(64), analista]))).rejects.toThrow(/NF-e bloqueado/);
+    expect((await q(`select pg_get_constraintdef(oid) d from pg_constraint where conname = 'fis_difal_calculos_so_simulacao'`)).rows[0].d).toMatch(/simulacao/);
+    expect((await q(`select count(*)::int n from fis_difal_calculos where contexto = 'nfe'`)).rows[0].n).toBe(0);
+  });
+});
+
+describe("0208: extensão btree_gist", () => {
+  const bancoVazio = async (sql: string) => {
+    const b = new PGliteClasse({ extensions: { btree_gist } });
+    await b.exec(sql);
+    return b;
+  };
+  const schemaDa = async (b: PGlite) =>
+    (await b.query<Linha>(`select n.nspname s from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'btree_gist'`)).rows[0]?.s;
+
+  it("no banco migrado está no schema extensions e a exclusion constraint funciona (código 23P01)", async () => {
+    expect(await schemaDa(db)).toBe("extensions");
+    expect(PREPARO_SUPABASE).toMatch(/create schema extensions/);
+    await expect(db.exec(`begin;
+      create temp table t (k text, p daterange, exclude using gist (k with =, p with &&));
+      insert into t values ('a', '[2024-01-01,2024-12-31]'), ('a', '[2024-06-01,2025-01-31]');`)).rejects.toMatchObject({ code: "23P01" });
+    await db.exec("rollback");
+  });
+  it("ausente: instala em extensions", async () => {
+    const b = await bancoVazio(`create schema extensions;`);
+    await b.exec(BLOCO_EXTENSAO);
+    expect(await schemaDa(b)).toBe("extensions");
+  });
+  it("já em extensions: segue sem erro e não reinstala", async () => {
+    const b = await bancoVazio(`create schema extensions; create extension btree_gist with schema extensions;`);
+    await b.exec(BLOCO_EXTENSAO);
+    expect(await schemaDa(b)).toBe("extensions");
+  });
+  it("em outro schema: para com erro claro e NÃO move a extensão", async () => {
+    const b = await bancoVazio(`create schema extensions; create extension btree_gist with schema public;`);
+    await expect(b.exec(BLOCO_EXTENSAO)).rejects.toThrow(/já instalada no schema "public".*Não movo/);
+    expect(await schemaDa(b)).toBe("public");
+  });
+  it("sem o schema extensions: para com erro claro", async () => {
+    const b = await bancoVazio(`select 1;`);
+    await expect(b.exec(BLOCO_EXTENSAO)).rejects.toThrow(/schema "extensions" não existe/);
+    expect(await schemaDa(b)).toBeUndefined();
+  });
+});
+
 describe("0208: reversão", () => {
   it("(19) com dados: aborta e não apaga nada", async () => {
     await expect(db.exec(REVERTER)).rejects.toThrow(/recusada/);
-    expect((await q(`select count(*)::int n from pg_tables where tablename = any($1)`, [TABELAS])).rows[0].n).toBe(5);
+    expect((await q(`select count(*)::int n from pg_tables where tablename = any($1)`, [TABELAS])).rows[0].n).toBe(TABELAS.length);
   });
   it("(20) só com as 27 UFs estruturais: reverte tudo", async () => {
     const limpo = await criarBanco();

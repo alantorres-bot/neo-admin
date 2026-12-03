@@ -18,6 +18,7 @@ const PREPARO_SUPABASE = `
 
   create schema auth;
   create schema storage;
+  create schema extensions; -- como no Supabase: extensões (ex.: btree_gist da 0208) ficam aqui
   grant usage on schema public, auth, storage to anon, authenticated, service_role;
 
   create table auth.users (
@@ -37,7 +38,8 @@ const PREPARO_SUPABASE = `
   );
   create table storage.objects (
     id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id),
-    name text, owner uuid
+    name text, owner uuid,
+    created_at timestamptz default now(), updated_at timestamptz default now() -- a 0208 confere se o objeto mudou
   );
   alter table storage.objects enable row level security;
   create function storage.foldername(name text) returns text[] language plpgsql as $$
@@ -53,6 +55,8 @@ const PREPARO_SUPABASE = `
   alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
   alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
 `;
+
+export { PREPARO_SUPABASE };
 
 export async function criarBanco(opcoes: { ate?: string } = {}): Promise<PGlite> {
   const db = new PGlite({ extensions: { btree_gist } });
