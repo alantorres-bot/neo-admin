@@ -16,7 +16,7 @@ import { temAcessoModulo } from "@/lib/nucleo/permissoes";
 import { exigirSessao } from "@/lib/nucleo/sessao";
 import { criarClienteServidor } from "@/lib/supabase/servidor";
 
-export type Resultado = { ok: boolean; erro?: string; mensagem?: string; id?: string; dados?: unknown };
+export type Resultado = { ok: boolean; erro?: string; mensagem?: string; id?: string; dados?: unknown; aviso?: string };  // aviso: concluiu, mas com ressalva (toast amarelo)
 
 const BUCKET = "fiscal";
 
@@ -344,11 +344,41 @@ export async function enviarDocumento(_: unknown, fd: FormData): Promise<Resulta
     console.warn(`[fiscal] upload: ${envio.error.message.slice(0, 200)}`);
     return falha("O armazenamento recusou o arquivo (sem permissão para esta empresa ou serviço indisponível).");
   }
-  return rpc("fis_documento_registrar", { p: {
+  const r = await rpc("fis_documento_registrar", { p: {
     tipo: t(fd, "tipo") || null, titulo: t(fd, "titulo") || arquivo.name, empresa_id: empresa.data, estabelecimento_id: opt(fd, "estabelecimento_id"),
     tributo_id: opt(fd, "tributo_id"), competencia, observacoes: opt(fd, "observacoes"), arquivo_path: caminho, nome_arquivo: arquivo.name.slice(0, 200),
     mime: v.mime, tamanho_bytes: bytes.length, sha256: await sha256(bytes), substitui_id: opt(fd, "substitui_id"), motivo_substituicao: opt(fd, "motivo_substituicao"),
   }, p_vinculos: vinculos }, t(fd, "substitui_id") ? "Nova versão registrada; a anterior ficou no histórico." : "Documento enviado.");
+  if (!r.ok || !r.id) return r;
+  const c = await conferirNoServidor(r.id);  // o upload não depende da conferência: se falhar, fica o botão "Conferir arquivo"
+  return c.ok
+    ? { ...r, mensagem: `${r.mensagem} ${c.mensagem}` }
+    : { ...r, aviso: `Documento enviado, mas o arquivo NÃO foi conferido (${c.erro}). Ele não serve de prova até ser conferido: use "Conferir arquivo".` };
+}
+
+/** Conferência dos BYTES no servidor (Edge Function fis-trib-documento-conferir, 0208): o hash vem do arquivo no bucket. */
+async function conferirNoServidor(documentoId: string): Promise<Resultado> {
+  try {
+    const supabase = await cliente();
+    const { data, error } = await supabase.functions.invoke("fis-trib-documento-conferir", { body: { documento_id: documentoId } });
+    if (error) {
+      const resposta = (error as { context?: Response }).context;
+      const detalhe = resposta && typeof resposta.json === "function" ? ((await resposta.json().catch(() => ({}))) as { erro?: string }) : {};
+      return falha(detalhe.erro ?? "serviço de conferência indisponível.");
+    }
+    revalidatePath(ROTA_CREDITOS, "layout");
+    return (data as { resultado?: string })?.resultado === "confere"
+      ? { ok: true, mensagem: "Arquivo conferido no servidor (SHA-256 confere)." }
+      : falha("o SHA-256 dos bytes no bucket NÃO confere com o registrado.");
+  } catch {
+    return falha("serviço de conferência indisponível.");
+  }
+}
+
+export async function conferirDocumento(_: unknown, fd: FormData): Promise<Resultado> {
+  const did = id.safeParse(t(fd, "id"));
+  if (!did.success) return falha("Documento inválido.");
+  return conferirNoServidor(did.data);
 }
 
 export async function vincularDocumento(_: unknown, fd: FormData): Promise<Resultado> {

@@ -1,6 +1,7 @@
 // Banco de teste: Postgres em memória (PGlite) com o mínimo do Supabase que as migrations usam.
 // Roda as migrations reais de supabase/migrations/, então testa o SQL que vai para produção.
 import { PGlite } from "@electric-sql/pglite";
+import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist"; // 0208: exclusion constraint da vigência
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -17,6 +18,7 @@ const PREPARO_SUPABASE = `
 
   create schema auth;
   create schema storage;
+  create schema extensions; -- como no Supabase: extensões (ex.: btree_gist da 0208) ficam aqui
   grant usage on schema public, auth, storage to anon, authenticated, service_role;
 
   create table auth.users (
@@ -36,8 +38,13 @@ const PREPARO_SUPABASE = `
   );
   create table storage.objects (
     id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id),
-    name text, owner uuid
+    name text, owner uuid,
+    created_at timestamptz default now(), updated_at timestamptz default now(), -- a 0208 confere se o objeto mudou
+    version text, metadata jsonb  -- como no storage-api: version = UUID novo a cada envio; metadata.size = tamanho
   );
+  -- como no storage-api (migration 0011): o updated_at é renovado em toda alteração da linha
+  create function storage.renovar_updated_at() returns trigger language plpgsql as $f$ begin new.updated_at = now(); return new; end $f$;
+  create trigger update_objects_updated_at before update on storage.objects for each row execute function storage.renovar_updated_at();
   alter table storage.objects enable row level security;
   create function storage.foldername(name text) returns text[] language plpgsql as $$
   declare partes text[];
@@ -53,8 +60,10 @@ const PREPARO_SUPABASE = `
   alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
 `;
 
+export { PREPARO_SUPABASE };
+
 export async function criarBanco(opcoes: { ate?: string } = {}): Promise<PGlite> {
-  const db = new PGlite();
+  const db = new PGlite({ extensions: { btree_gist } });
   await db.exec(PREPARO_SUPABASE);
   const pasta = join(process.cwd(), "supabase", "migrations");
   const arquivos = readdirSync(pasta).filter((f) => f.endsWith(".sql")).sort();

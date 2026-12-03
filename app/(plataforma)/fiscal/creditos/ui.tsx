@@ -17,7 +17,8 @@ export const TEXTAREA = "min-h-20 w-full rounded-[3px] border border-input bg-ba
 type Acao = (anterior: unknown, dados: FormData) => Promise<Resultado>;
 
 function avisar(r: Resultado, padrao = "Feito.") {
-  if (r.ok) toast.success(r.mensagem ?? padrao);
+  if (r.ok && r.aviso) toast.warning(r.aviso);
+  else if (r.ok) toast.success(r.mensagem ?? padrao);
   else toast.error(r.erro ?? "Não foi possível concluir.");
 }
 

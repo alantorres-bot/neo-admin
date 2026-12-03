@@ -1,0 +1,56 @@
+# Fiscal > DIFAL (0208): validações concorrentes em PostgreSQL REAL, com duas conexões independentes.
+# Ambiente descartável: serviço postgres:17 do próprio job, banco "neo_teste" vazio, migrations reais, dados fictícios.
+# O serviço é destruído ao fim do job. Nenhum segredo, nenhuma conexão com o Supabase.
+name: Fiscal DIFAL - concorrência real (PostgreSQL 17)
+
+on:
+  pull_request:
+    paths:
+      - "supabase/migrations/**"
+      - "tests/db/harness.ts"
+      - "tests/db/fis-difal-concorrencia.pg.test.ts"
+      - ".github/workflows/fiscal-difal-concorrencia.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  concorrencia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: descartavel_so_no_job
+          POSTGRES_DB: neo_teste
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d neo_teste"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      NEO_PG_TESTE_URL: postgres://postgres:descartavel_so_no_job@localhost:5432/neo_teste
+      NEO_PSQL: psql
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Cliente psql e servidor
+        run: |
+          psql --version
+          psql "$NEO_PG_TESTE_URL" -Atc "select version()"
+          psql "$NEO_PG_TESTE_URL" -Atc "select count(*) from pg_tables where schemaname = 'public'"
+      - name: Teste de concorrência (duas sessões psql)
+        run: npx vitest run tests/db/fis-difal-concorrencia.pg.test.ts --reporter=verbose --reporter=json --outputFile=concorrencia.json
+      - name: Exige os 2 testes EXECUTADOS e aprovados (pulado não conta)
+        run: |
+          node -e '
+            const r = require("./concorrencia.json");
+            console.log({ aprovados: r.numPassedTests, reprovados: r.numFailedTests, pulados: r.numPendingTests });
+            if (r.numPassedTests !== 2 || r.numFailedTests !== 0 || r.numPendingTests !== 0) process.exit(1);
+          '
