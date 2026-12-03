@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { avosDoDecimo, calcularRecibo, decimoDoRecorrente, dividirPorMes, linhasDeDias, mensagemDoPeriodo, parametrosVigentes, type Rubrica, type Vigencia } from "./recibos";
+import { avosDoDecimo, calcularRecibo, decimoDoRecorrente, dividirPorMes, domingosDoMes, linhasDeDias, mensagemDoPeriodo, parametrosVigentes, type Rubrica, type Vigencia } from "./recibos";
 
 const R = (codigo: string, forma: Rubrica["forma"], extra: Partial<Rubrica> = {}): Rubrica =>
   ({ codigo, descricao: codigo.toUpperCase(), natureza: "provento", forma, parametro: null, pct_campo: null, ...extra });
@@ -17,9 +17,22 @@ const VIG: Vigencia[] = [
 const set = parametrosVigentes(VIG, "2026-09-01");
 
 describe("recibos avulsos: cálculo", () => {
+  it("horas extras 50% e 100% (salário ÷ 220) + DSR = HE ÷ dias úteis × domingos e feriados", () => {
+    const p = { salario: 2200, insalubridade_pct: 0, adicional_noturno_pct: 0 };   // hora = R$ 10,00
+    const dez = parametrosVigentes(VIG, "2026-12-01");
+    expect(domingosDoMes("2026-12-01")).toBe(4);
+    const he = [{ rubrica: R("he_50", "horas_50"), referencia: 10 }, { rubrica: R("he_100", "horas_100"), referencia: 5 }];
+    // 4 domingos + Natal = 5 repousos; 31 − 5 = 26 dias úteis; 250,00 ÷ 26 × 5 = 48,08
+    const r = calcularRecibo([...he, { rubrica: R("dsr_he", "dsr_horas_extras"), referencia: 5 }], p, dez);
+    expect(r.linhas.map((l) => l.centavos)).toEqual([15000, 10000, 4808]);
+    expect(r.liquido).toBe(29808);
+    // sem dias do mês (ou repousos zerados) o DSR fica 0, não quebra
+    expect(calcularRecibo([...he, { rubrica: R("dsr_he", "dsr_horas_extras"), referencia: 0 }], p, dez).linhas[2].centavos).toBe(0);
+  });
+
   it("parâmetro vigente na competência (assiduidade 120 até maio, 185 desde junho)", () => {
-    expect(parametrosVigentes(VIG, "2026-05-01")).toEqual({ assiduidade_mensal: 120, salario_minimo: 1621 });
-    expect(set).toEqual({ assiduidade_mensal: 185, salario_minimo: 1621 });
+    expect(parametrosVigentes(VIG, "2026-05-01")).toEqual({ assiduidade_mensal: 120, salario_minimo: 1621, dias_do_mes: 31 });
+    expect(set).toEqual({ assiduidade_mensal: 185, salario_minimo: 1621, dias_do_mes: 30 });
   });
 
   it("compra de férias com insalubridade (Rubens, 20 dias): dias + assiduidade + insalubridade 20% do mínimo", () => {

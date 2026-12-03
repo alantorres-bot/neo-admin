@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { rotuloMes } from "@/lib/modulos/rh/calendario";
 import { lerReais } from "@/lib/modulos/rh/folha/modulo";
 import {
-  dividirPorMes, linhasDeDias, parametrosVigentes, ROTULO_TIPO_RECIBO, type Rubrica, type TipoRecibo, type Vigencia,
+  dividirPorMes, domingosDoMes, linhasDeDias, parametrosVigentes, ROTULO_TIPO_RECIBO, type Rubrica, type TipoRecibo, type Vigencia,
 } from "@/lib/modulos/rh/folha/recibos";
 import { cancelarRecibo, gerarRecorrentes, gravarRecibos } from "../../recibos-acoes";
 import { EditorLinhas, linhaVazia, paraEntrada, PreviaRecibo, reaisC, SELECAO, type LinhaEditavel } from "../../componentes-recibo";
@@ -175,7 +175,7 @@ function NovoRecibo({ recibo, competencia, pessoas, rubricas, vigencias }: { rec
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{recibo ? `Editar recibo · ${recibo.nome}` : "Novo recibo avulso"}</DialogTitle>
-          <DialogDescription>O cálculo segue as regras padronizadas (dias ÷ 30, horas ÷ 220, assiduidade e salário mínimo dos Parâmetros). Confira a prévia antes de gravar.</DialogDescription>
+          <DialogDescription>O cálculo segue as regras padronizadas (dias ÷ 30, horas ÷ 220, hora extra 50% e 100% com DSR automático, assiduidade e salário mínimo dos Parâmetros). Confira a prévia antes de gravar.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-1"><Label>Tipo</Label>
@@ -212,7 +212,7 @@ function NovoRecibo({ recibo, competencia, pessoas, rubricas, vigencias }: { rec
               <div className="grid w-48 gap-1"><Label>Mês do recibo</Label><Input type="month" value={mes} onChange={(e) => setMes(e.target.value)} className="h-8" disabled={!!recibo} /></div>
               {recibo?.periodo_inicio && <span className="pb-2 text-xs text-muted-foreground">Período {br(recibo.periodo_inicio)} a {br(recibo.periodo_fim)}</span>}
             </div>
-            <EditorLinhas linhas={linhas} mudar={setLinhas} rubricas={rubricas} />
+            <EditorLinhas linhas={linhas} mudar={setLinhas} rubricas={rubricas} repousos={mes ? domingosDoMes(`${mes}-01`) : undefined} />
           </div>
         )}
         <div className="grid gap-1"><Label>Mensagem no recibo (opcional)</Label><Input value={mensagem} onChange={(e) => setMensagem(e.target.value)} maxLength={200} className="h-8" /></div>
