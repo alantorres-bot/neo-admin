@@ -70,9 +70,10 @@ describe.skipIf(!URL_TESTE)("0208: validações concorrentes em PostgreSQL real"
       insert into empresas (id, razao_social, nome_curto, cnpj) values ('${empresa}', 'Empresa Teste (FICTÍCIA)', 'T', '11.222.333/0001-81');
       insert into fis_documentos (id, tipo, titulo, empresa_id, arquivo_path, nome_arquivo, tamanho_bytes, sha256)
         values ('${doc}', 'parecer', 'Documento fictício', '${empresa}', '${caminho}', 'fonte.pdf', ${BYTES.length}, '${HASH}');
-      insert into storage.objects (bucket_id, name, owner) values ('fiscal', '${caminho}', '${u.analista}');
+      insert into storage.objects (bucket_id, name, owner, version, metadata) values ('fiscal', '${caminho}', '${u.analista}', gen_random_uuid()::text, '{"size":${BYTES.length}}');
       set role service_role;
-      select fis_trib_documento_conferir('${doc}', '${HASH}', ${BYTES.length});`);
+      select fis_trib_documento_conferir('${doc}', '${HASH}', ${BYTES.length}, (o->>'objeto_id')::uuid, o->>'versao', (o->>'atualizado_em')::timestamptz)
+        from (select fis_trib_documento_objeto('${doc}') o) x;`);
     fonte = (await exigir(`${como(u.analista)}
       select fis_trib_fonte_registrar('{"tipo":"parecer","referencia":"Fonte fictícia de teste","documento_id":"${doc}"}'::jsonb);`)).split("\n").pop()!;
   });

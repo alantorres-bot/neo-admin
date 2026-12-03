@@ -484,3 +484,7 @@ verify_jwt = false
 # Ponto: o líder anexa o atestado pelo link público (sem login); a função confere a chave do lote.
 [functions.rh-ponto-link-anexar]
 verify_jwt = false
+
+# Fiscal (0208): conferência dos bytes dos documentos. Só usuário logado: o gateway EXIGE o JWT, além da conferência interna.
+[functions.fis-trib-documento-conferir]
+verify_jwt = true

@@ -39,8 +39,12 @@ const PREPARO_SUPABASE = `
   create table storage.objects (
     id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id),
     name text, owner uuid,
-    created_at timestamptz default now(), updated_at timestamptz default now() -- a 0208 confere se o objeto mudou
+    created_at timestamptz default now(), updated_at timestamptz default now(), -- a 0208 confere se o objeto mudou
+    version text, metadata jsonb  -- como no storage-api: version = UUID novo a cada envio; metadata.size = tamanho
   );
+  -- como no storage-api (migration 0011): o updated_at é renovado em toda alteração da linha
+  create function storage.renovar_updated_at() returns trigger language plpgsql as $f$ begin new.updated_at = now(); return new; end $f$;
+  create trigger update_objects_updated_at before update on storage.objects for each row execute function storage.renovar_updated_at();
   alter table storage.objects enable row level security;
   create function storage.foldername(name text) returns text[] language plpgsql as $$
   declare partes text[];

@@ -60,30 +60,56 @@ Decisões ainda abertas (D-2 a D-11): `docs/fase-0-pendencias-e-decisoes.md` §3
 O `sha256` de `fis_documentos` é calculado pela aplicação, mas `fis_documento_registrar` é uma RPC que qualquer analista pode
 chamar com o hash que quiser, e o banco não lê os bytes do Storage. Por isso esse hash, sozinho, não prova nada.
 
-1. **Conferência no servidor.** Um componente com acesso ao bucket `fiscal` baixa o objeto, calcula o SHA-256 dos bytes e
-   chama `fis_trib_documento_conferir(documento, sha256, tamanho)`. Só o `service_role` executa essa função. Ela exige:
+**Identidade do objeto = `id` + `version` + `updated_at`.** Conferido no código do Supabase Storage (storage-api, 12/2026):
+- cada envio grava os bytes na chave `<nome>/<version>`, e `version` é um UUID novo a cada envio;
+- sobrescrever (`upsert`) mantém o `id` da linha (`INSERT ... ON CONFLICT DO UPDATE`), troca a `version` e o gatilho
+  `update_objects_updated_at` renova o `updated_at`;
+- apagar e enviar de novo no mesmo caminho gera outro `id`.
+
+Por isso `updated_at` sozinho não basta: a `version` é o que amarra a linha aos bytes. Objeto sem `version` é recusado
+("envie o arquivo de novo"). Versionamento do bucket (recurso novo do Storage) **não é suportado**: se houver mais de uma linha
+para o caminho, a conferência e a validação são recusadas.
+
+1. **Conferência no servidor**, em três passos, todos com o service role dentro da Edge Function:
+   1. `fis_trib_documento_objeto(documento)` devolve o caminho e a identidade do objeto **antes** do download.
+   2. A função baixa os bytes pelo caminho do banco e calcula o SHA-256 e o tamanho.
+   3. `fis_trib_documento_conferir(documento, sha256, tamanho, objeto_id, versao, atualizado_em)` recebe a identidade do passo 1.
+
+   O passo 3 exige:
    - documento existente, real (não fictício), com caminho e SHA-256 registrado;
    - hash calculado bem formado;
-   - objeto existente no bucket `fiscal` com o caminho exato do documento.
+   - uma única linha no bucket `fiscal` com o caminho exato;
+   - a **mesma** identidade lida no passo 1 (se o arquivo foi substituído, apagado ou recriado no meio, recusa sem gravar);
+   - tamanho baixado igual ao `metadata.size` do objeto.
 
-   O resultado é gravado como `confere` ou `diverge`; a divergência também fica registrada.
+   O resultado é gravado como `confere` ou `diverge`, com `objeto_id` e `objeto_versao`; a divergência também fica registrada.
+   Isso fecha a corrida "bytes antigos + metadados novos": sem a identidade prévia, uma troca entre o download e o registro
+   gravaria o hash dos bytes antigos com a identidade do objeto novo.
 2. **Validação.** `fis_trib_documento_pendencia(documento)` só devolve "nenhuma pendência" se o documento estiver vigente e se
-   a **última** conferência for `confere` sobre o **mesmo** objeto que está hoje no bucket (mesmo `id` e `updated_at`).
-   A função de validação e o gatilho exigem isso.
+   a **última** conferência for `confere` sobre o **mesmo** objeto que está hoje no bucket (mesmo `id`, `version` e
+   `updated_at`). A função de validação e o gatilho exigem isso. A decisão de validação grava objeto, versão e conferência.
 3. **Depois da validação.** O documento usado não pode ser substituído por nova versão, nem arquivado, nem alterado, nem
    apagado. A conferência e os vínculos são imutáveis. O usuário da API não sobrescreve nem apaga o objeto, porque o bucket
    não tem política de update ou delete. Troca ou exclusão feita pelo `service_role` aparece como pendência.
 
-**Componente de conferência:** Edge Function `fis-trib-documento-conferir` (no PR #46, **ainda não publicada**).
-- Recebe `{ documento_id }` de um usuário logado.
-- Lê o documento **como o usuário** (RLS) e exige `fis_pode('lancar')` na empresa (analista ou acima).
-- Com o service role, baixa o objeto do bucket `fiscal` pelo caminho registrado, calcula o SHA-256 (Web Crypto) e o tamanho
-  e chama `fis_trib_documento_conferir`. Nenhum hash vindo do navegador é usado.
-- É chamada sozinha logo depois de cada upload (`enviarDocumento`); se falhar, o upload continua e o documento mostra o botão
-  **Conferir arquivo** (também serve para documentos enviados antes da 0208).
+**Sem bloqueio de linha em `storage.objects`** (a tabela é do Supabase e o bloqueio exigiria privilégio de update nela). Não
+faz falta na conferência: uma troca que entre depois da leitura do passo 3 deixa a conferência com a identidade antiga, e a
+pendência já a trata como inválida. **Limite residual:** se o `service_role` sobrescrever o arquivo no mesmo instante em que o
+contador valida, entre a checagem da pendência e o commit da validação, a validação pode ser gravada; a decisão guarda a
+`version` usada, e a troca aparece na pendência logo depois. Só quem tem o service role consegue fazer isso.
 
-Enquanto a função não for publicada, nenhuma conferência é gravada e **nenhum parâmetro pode ser validado em produção**.
-Esse bloqueio é intencional: o banco não aceita uma garantia que a arquitetura ainda não dá.
+**Componente de conferência:** Edge Function `fis-trib-documento-conferir`. A lógica fica em
+`supabase/functions/_shared/fis-trib-conferencia.ts` (`tratarConferencia`); o `index.ts` só liga ao Supabase.
+- O gateway exige JWT (`verify_jwt = true` no `supabase/config.toml`), além da checagem interna.
+- Recebe só `{ documento_id }`. Hash, caminho ou bucket mandados no corpo são ignorados.
+- Lê o documento **como o usuário** (RLS) e exige `fis_pode('lancar')` na empresa (analista ou acima).
+- É chamada sozinha logo depois de cada upload (`enviarDocumento`). Se falhar, o upload continua, a tela mostra um **aviso**
+  (não sucesso) e o documento fica sem prova até o botão **Conferir arquivo** (que também serve para documentos antigos).
+
+**A função existir no repositório não significa que está publicada.** Até publicá-la (`scripts/publicar.mjs`, com
+autorização do Alan), nenhuma conferência é gravada e **nenhum parâmetro pode ser validado em produção**. Chamar as RPCs
+diretamente não contorna isso: `fis_trib_documento_objeto` e `fis_trib_documento_conferir` só executam com o service role,
+que não fica na aplicação. Ordem de publicação: (1) aplicar e registrar a 0208; (2) publicar a Edge Function e o app.
 
 ### Contrato da F2 (NF-e real), condição para liberar o contexto `nfe`
 
@@ -119,6 +145,9 @@ situação na SEFAZ gera pendência humana (`auditoria-nfe.ts` já trata 6908/69
   - schema ausente;
   - exclusion constraint funcionando.
 - O harness reproduz o Supabase nesse ponto: schema `extensions` e `storage.objects` com `updated_at`.
+- `tests/db/fis-trib-documento-conferir.test.ts`: a lógica da Edge Function contra o banco das migrations e um Storage simulado
+  como o storage-api (autenticação, autorização, integridade dos bytes, manipulação e arquivo trocado antes, durante e depois do
+  download).
 - `tests/db/fis-difal-concorrencia.pg.test.ts`: duas conexões **reais** de PostgreSQL validando parâmetros sobrepostos ao mesmo
   tempo. Só roda com `NEO_PG_TESTE_URL`; sem ela, aparece como pulado. Instruções em `docs/fase-1-preparacao/README.md`.
 

@@ -42,12 +42,16 @@ async function novoDoc(o: { bucket?: string | null; sha256?: string | null; conf
   const id = (await q(`insert into fis_documentos (tipo, titulo, empresa_id, arquivo_path, nome_arquivo, tamanho_bytes, sha256, situacao)
     values ('parecer', 'Documento fictício', $1, $2, 'fonte.pdf', $3, $4, $5) returning id`, [empresa, caminho, BYTES.length, sha, o.situacao ?? "vigente"])).rows[0].id;
   const bucket = o.bucket === undefined ? "fiscal" : o.bucket;
-  if (bucket) await q(`insert into storage.objects (bucket_id, name, owner) values ($1, $2, $3)`, [bucket, caminho, analista]);
+  if (bucket) await q(`insert into storage.objects (bucket_id, name, owner, version, metadata) values ($1, $2, $3, gen_random_uuid()::text, $4)`,
+    [bucket, caminho, analista, j({ size: BYTES.length })]);
   if (o.conferir !== false && bucket === "fiscal" && sha) await conferir(id, o.conferir ?? HASH);
   return { id, caminho };
 }
-const conferir = (doc: string, sha: string, tamanho = BYTES.length) =>
-  como(db, "service", () => q(`select fis_trib_documento_conferir($1, $2, $3) r`, [doc, sha, tamanho])).then((r) => r.rows[0].r);
+/** Como a Edge Function: identidade do objeto ANTES (fis_trib_documento_objeto) e conferência com ela. */
+const conferir = (doc: string, sha: string, tamanho = BYTES.length) => como(db, "service", async () => {
+  const o = (await q(`select fis_trib_documento_objeto($1) o`, [doc])).rows[0].o;
+  return (await q(`select fis_trib_documento_conferir($1, $2, $3, $4, $5, $6) r`, [doc, sha, tamanho, o.objeto_id, o.versao, o.atualizado_em])).rows[0].r;
+});
 const fonteDe = (doc: string, tipo = "parecer") =>
   rpc(analista, `select fis_trib_fonte_registrar($1::jsonb) r`, [j({ tipo, referencia: "Fonte fictícia de teste", documento_id: doc })]);
 const pendencia = (doc: string) => rpc(leitor, `select fis_trib_documento_pendencia($1) r`, [doc]);
@@ -367,10 +371,12 @@ describe("0208: comprovação efetiva do documento", () => {
   it("só o componente de servidor (service_role) grava conferência; usuário nenhum, nem o contador", async () => {
     const { id } = await novoDoc({ conferir: false });
     for (const quem of [analista, contador, admin]) {
-      await expect(como(db, quem, () => q(`select fis_trib_documento_conferir($1, $2, 1)`, [id, HASH]))).rejects.toThrow(/permission denied/);
+      await expect(como(db, quem, () => q(`select fis_trib_documento_conferir($1, $2, 1, $3, 'v', now())`, [id, HASH, randomUUID()]))).rejects.toThrow(/permission denied/);
+      await expect(como(db, quem, () => q(`select fis_trib_documento_objeto($1)`, [id]))).rejects.toThrow(/permission denied/);
+      await expect(como(db, quem, () => q(`select fis_trib_objeto_atual('x')`))).rejects.toThrow(/permission denied/);
     }
-    await expect(como(db, contador, () => q(`insert into fis_trib_documentos_conferencias (documento_id, bucket, objeto_nome, objeto_id, sha256_calculado, sha256_registrado, tamanho_bytes, resultado)
-      values ($1, 'fiscal', 'x', $2, $3, $3, 1, 'confere')`, [id, randomUUID(), HASH]))).rejects.toThrow(/permission denied/);
+    await expect(como(db, contador, () => q(`insert into fis_trib_documentos_conferencias (documento_id, bucket, objeto_nome, objeto_id, objeto_versao, sha256_calculado, sha256_registrado, tamanho_bytes, resultado)
+      values ($1, 'fiscal', 'x', $2, 'v', $3, $3, 1, 'confere')`, [id, randomUUID(), HASH]))).rejects.toThrow(/permission denied/);
   });
   it("documento fictício e documento arquivado não comprovam", async () => {
     const fict = (await q(`insert into fis_documentos (tipo, titulo, empresa_id, ficticio) values ('parecer', 'Demonstração', $1, true) returning id`, [empresa])).rows[0].id;
@@ -400,11 +406,11 @@ describe("0208: comprovação efetiva do documento", () => {
     await expect(rpc(revisor, `select fis_documento_arquivar($1, $2) r`, [id, "Arquivar a prova (teste)"])).rejects.toThrow(/prova da validação/);
     await expect(comoDono(contador, () => q(`update fis_documentos set sha256 = $2 where id = $1`, [id, "b".repeat(64)]))).rejects.toThrow(/não muda/);
     // usuário da API não sobrescreve o objeto (sem política de update no bucket)
-    const r = await como(db, analista, () => q(`update storage.objects set updated_at = now() + interval '1 day' where name = $1`, [caminho]));
+    const r = await como(db, analista, () => q(`update storage.objects set version = gen_random_uuid()::text where name = $1`, [caminho]));
     expect(r.affectedRows ?? 0).toBe(0);
     expect(await pendencia(id)).toBeNull();
     // quem ignora as políticas (service_role/admin do projeto) consegue trocar o objeto: a prova deixa de valer e isso aparece
-    await como(db, "service", () => q(`update storage.objects set updated_at = now() + interval '1 day' where name = $1`, [caminho]));
+    await como(db, "service", () => q(`update storage.objects set version = gen_random_uuid()::text where name = $1`, [caminho]));  // sobrescrita, como o storage-api faz
     expect(await pendencia(id)).toMatch(/mudou no bucket/);
   });
   it("exclusão do arquivo: registro do documento não se apaga; usuário da API não apaga o objeto; exclusão pelo serviço é detectada", async () => {
@@ -417,7 +423,7 @@ describe("0208: comprovação efetiva do documento", () => {
     await como(db, "service", () => q(`delete from storage.objects where name = $1`, [caminho]));
     expect(await pendencia(id)).toMatch(/ausente do bucket/);
     // apagar e reenviar com o mesmo nome gera outro objeto: também não comprova
-    await q(`insert into storage.objects (bucket_id, name, owner) values ('fiscal', $1, $2)`, [caminho, analista]);
+    await q(`insert into storage.objects (bucket_id, name, owner, version) values ('fiscal', $1, $2, gen_random_uuid()::text)`, [caminho, analista]);
     expect(await pendencia(id)).toMatch(/mudou no bucket/);
   });
   it("vínculo, fonte e conferência não mudam depois da validação", async () => {

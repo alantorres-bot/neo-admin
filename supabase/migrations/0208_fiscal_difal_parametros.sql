@@ -87,13 +87,19 @@ create trigger trg_aud_fis_trib_fontes after insert on fis_trib_fontes for each 
 -- O banco não lê bytes do Storage, e o sha256 de fis_documentos é declarado por quem registra (qualquer analista pode chamar
 -- fis_documento_registrar com um hash qualquer). A prova é a CONFERÊNCIA: o componente de servidor que lê o bucket baixa o
 -- objeto, calcula o SHA-256 dos bytes e chama fis_trib_documento_conferir. Vale a ÚLTIMA conferência do documento, e só
--- sobre o MESMO objeto que está hoje no bucket (id e updated_at): arquivo trocado ou apagado depois invalida a prova.
+-- sobre o MESMO objeto que está hoje no bucket: arquivo trocado ou apagado depois invalida a prova.
+-- Identidade do objeto = id + version + updated_at. No Supabase Storage (storage-api) cada envio grava os bytes na chave
+-- "<nome>/<version>" e a version é um UUID novo por envio; sobrescrever mantém o id (INSERT ... ON CONFLICT DO UPDATE),
+-- troca a version e o gatilho update_objects_updated_at renova o updated_at. Recriar (apagar + enviar) troca o id.
+-- Corrida download x registro: a Edge Function lê a identidade ANTES de baixar (fis_trib_documento_objeto) e a devolve na
+-- conferência; se o objeto mudou nesse meio, a conferência é recusada. Mudança depois do registro aparece na pendência.
 create table fis_trib_documentos_conferencias (
   ordem bigint generated always as identity primary key,
   documento_id uuid not null references fis_documentos(id),
   bucket text not null check (bucket = 'fiscal'),
   objeto_nome text not null,
   objeto_id uuid not null,
+  objeto_versao text not null,
   objeto_atualizado_em timestamptz,
   sha256_calculado text not null check (sha256_calculado ~ '^[0-9a-f]{64}$'),
   sha256_registrado text not null,
@@ -106,10 +112,39 @@ create index idx_fis_trib_doc_conf on fis_trib_documentos_conferencias (document
 create trigger trg_fis_trib_doc_conf_imutavel before update or delete on fis_trib_documentos_conferencias
   for each row execute function fn_bloquear_alteracao();
 
--- Chamada só pelo componente de servidor que leu os bytes (service_role). Divergência também fica registrada.
-create function fis_trib_documento_conferir(p_documento uuid, p_sha256 text, p_tamanho bigint) returns text
+-- Objeto ATUAL do caminho no bucket "fiscal". Mais de uma linha só existe com versionamento do bucket ligado: não suportado.
+create function fis_trib_objeto_atual(p_caminho text, out quantidade int, out objeto_id uuid, out versao text,
+                                      out atualizado_em timestamptz, out tamanho bigint)
+language sql stable security definer set search_path = public as $$
+  select count(*)::int, (array_agg(o.id))[1], (array_agg(o.version))[1], (array_agg(o.updated_at))[1],
+         (array_agg((o.metadata ->> 'size')::bigint))[1]
+    from storage.objects o where o.bucket_id = 'fiscal' and o.name = p_caminho
+$$;
+
+-- Passo 1 da Edge Function (service_role): caminho e identidade do objeto ANTES do download.
+create function fis_trib_documento_objeto(p_documento uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare d fis_documentos; o record;
+begin
+  select * into d from fis_documentos where id = p_documento;
+  if d.id is null then raise exception 'Documento não encontrado.'; end if;
+  if d.ficticio or d.arquivo_path is null then raise exception 'Documento fictício ou sem arquivo não é conferido.'; end if;
+  if d.sha256 is null then raise exception 'Documento sem SHA-256 registrado: nada a conferir.'; end if;
+  o := fis_trib_objeto_atual(d.arquivo_path);
+  if o.quantidade = 0 then raise exception 'Arquivo do documento não existe no bucket fiscal.'; end if;
+  if o.quantidade > 1 then raise exception 'Mais de uma versão do arquivo no bucket fiscal (versionamento do bucket não é suportado).'; end if;
+  if o.versao is null then raise exception 'Objeto sem versão no Storage: envie o arquivo de novo.'; end if;
+  return jsonb_build_object('caminho', d.arquivo_path, 'objeto_id', o.objeto_id, 'versao', o.versao, 'atualizado_em', o.atualizado_em);
+end $$;
+
+-- Passo 3 (service_role), depois de baixar e calcular o SHA-256 no servidor. Recebe a identidade lida no passo 1: se o objeto
+-- foi substituído, apagado ou recriado entre a leitura e aqui, recusa sem gravar. Divergência de hash também fica registrada.
+-- Sem bloqueio de linha: uma troca que entre depois desta leitura deixa a conferência gravada com a identidade antiga, e a
+-- pendência (que compara com o objeto atual) já a trata como inválida.
+create function fis_trib_documento_conferir(p_documento uuid, p_sha256 text, p_tamanho bigint,
+                                            p_objeto_id uuid, p_objeto_versao text, p_objeto_atualizado_em timestamptz) returns text
 language plpgsql security definer set search_path = public as $$
-declare d fis_documentos; v_obj uuid; v_upd timestamptz; v_res text;
+declare d fis_documentos; o record; v_res text;
 begin
   select * into d from fis_documentos where id = p_documento;
   if d.id is null then raise exception 'Documento não encontrado.'; end if;
@@ -117,19 +152,27 @@ begin
   if d.sha256 is null then raise exception 'Documento sem SHA-256 registrado: nada a conferir.'; end if;
   if coalesce(p_sha256, '') !~ '^[0-9a-f]{64}$' then raise exception 'SHA-256 calculado malformado.'; end if;
   if coalesce(p_tamanho, 0) <= 0 then raise exception 'Tamanho do arquivo inválido.'; end if;
-  select id, updated_at into v_obj, v_upd from storage.objects where bucket_id = 'fiscal' and name = d.arquivo_path;
-  if v_obj is null then raise exception 'Arquivo do documento não existe no bucket fiscal.'; end if;
+  if p_objeto_id is null or p_objeto_versao is null then raise exception 'Identidade do objeto lida antes do download é obrigatória.'; end if;
+  o := fis_trib_objeto_atual(d.arquivo_path);
+  if o.quantidade = 0 then raise exception 'Arquivo do documento não existe no bucket fiscal.'; end if;
+  if o.quantidade > 1 then raise exception 'Mais de uma versão do arquivo no bucket fiscal (versionamento do bucket não é suportado).'; end if;
+  if o.objeto_id <> p_objeto_id or o.versao is distinct from p_objeto_versao or o.atualizado_em is distinct from p_objeto_atualizado_em then
+    raise exception 'O arquivo mudou no bucket durante a conferência (substituído, apagado ou recriado): nada foi registrado. Confira de novo.';
+  end if;
+  if o.tamanho is not null and o.tamanho <> p_tamanho then
+    raise exception 'Bytes baixados (%) diferem do tamanho do objeto no Storage (%): nada foi registrado.', p_tamanho, o.tamanho;
+  end if;
   v_res := case when p_sha256 = d.sha256 then 'confere' else 'diverge' end;
-  insert into fis_trib_documentos_conferencias (documento_id, bucket, objeto_nome, objeto_id, objeto_atualizado_em,
+  insert into fis_trib_documentos_conferencias (documento_id, bucket, objeto_nome, objeto_id, objeto_versao, objeto_atualizado_em,
                                                 sha256_calculado, sha256_registrado, tamanho_bytes, resultado)
-  values (d.id, 'fiscal', d.arquivo_path, v_obj, v_upd, p_sha256, d.sha256, p_tamanho, v_res);
+  values (d.id, 'fiscal', d.arquivo_path, o.objeto_id, o.versao, o.atualizado_em, p_sha256, d.sha256, p_tamanho, v_res);
   return v_res;
 end $$;
 
 -- Motivo pelo qual o documento NÃO comprova hoje (nulo = comprova). Usada na validação e para reconferir depois.
 create function fis_trib_documento_pendencia(p_documento uuid) returns text
 language plpgsql stable security definer set search_path = public as $$
-declare d fis_documentos; c fis_trib_documentos_conferencias; v_obj uuid; v_upd timestamptz;
+declare d fis_documentos; c fis_trib_documentos_conferencias; o record;
 begin
   select * into d from fis_documentos where id = p_documento;
   if d.id is null then return 'Documento não encontrado.'; end if;
@@ -138,12 +181,14 @@ begin
   if d.situacao <> 'vigente' then return format('Documento %s.', d.situacao); end if;
   if d.arquivo_path is null then return 'Documento sem arquivo.'; end if;
   if d.sha256 is null then return 'Documento sem SHA-256 registrado.'; end if;
-  select id, updated_at into v_obj, v_upd from storage.objects where bucket_id = 'fiscal' and name = d.arquivo_path;
-  if v_obj is null then return 'Arquivo ausente do bucket fiscal.'; end if;
+  o := fis_trib_objeto_atual(d.arquivo_path);
+  if o.quantidade = 0 then return 'Arquivo ausente do bucket fiscal.'; end if;
+  if o.quantidade > 1 then return 'Mais de uma versão do arquivo no bucket fiscal (versionamento não suportado).'; end if;
   select * into c from fis_trib_documentos_conferencias where documento_id = d.id order by ordem desc limit 1;
   if c.ordem is null then return 'Bytes do arquivo ainda não conferidos no servidor.'; end if;
   if c.resultado <> 'confere' then return 'SHA-256 dos bytes não confere com o registrado.'; end if;
-  if c.objeto_id <> v_obj or c.objeto_atualizado_em is distinct from v_upd or c.objeto_nome <> d.arquivo_path then
+  if c.objeto_id <> o.objeto_id or c.objeto_versao is distinct from o.versao or c.objeto_atualizado_em is distinct from o.atualizado_em
+     or c.objeto_nome <> d.arquivo_path then
     return 'Arquivo mudou no bucket depois da conferência.';
   end if;
   return null;
@@ -521,7 +566,7 @@ begin
   insert into fis_trib_parametros_fontes (parametro_id, fonte_id, papel, vinculado_por) values (p_id, p_fonte, 'validacao', auth.uid());
   perform fis_registrar_decisao('trib_parametro', p_id, null, 'validada', p_evidencia,
     jsonb_build_object('fonte', f.id, 'tipo', f.tipo, 'natureza', f.natureza, 'referencia', f.referencia, 'documento', d.id, 'sha256', d.sha256,
-                       'bucket', c.bucket, 'caminho', c.objeto_nome, 'objeto', c.objeto_id, 'conferencia', c.ordem, 'conferido_em', c.conferido_em));
+                       'bucket', c.bucket, 'caminho', c.objeto_nome, 'objeto', c.objeto_id, 'versao', c.objeto_versao, 'conferencia', c.ordem, 'conferido_em', c.conferido_em));
   begin
     update fis_trib_parametros set status = 'validada', validado_por = auth.uid(), validado_em = now(),
            validacao_evidencia = trim(p_evidencia), alterado_por = auth.uid(), alterado_em = now()
@@ -595,7 +640,7 @@ begin
   foreach f in array array['fis_trib_decisao_nesta_transacao(uuid, text)', 'fis_trib_parametros_regras()', 'fis_trib_parametro_tem_fonte()',
     'fis_difal_calcular(bigint, numeric, numeric, numeric, text, boolean)', 'fis_trib_vigente(text, text, text, date, boolean)',
     'fis_trib_parametro_json(fis_trib_parametros)', 'fis_difal_montar(text, jsonb)', 'fis_difal_hash(fis_difal_calculos)',
-    'fis_difal_calculos_conferir()', 'fis_trib_documento_em_uso()'] loop
+    'fis_difal_calculos_conferir()', 'fis_trib_documento_em_uso()', 'fis_trib_objeto_atual(text)'] loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', f);
   end loop;
   -- do módulo: só usuário logado (o papel é conferido dentro); service_role não precisa de nenhuma
@@ -606,6 +651,8 @@ begin
     execute format('grant execute on function %s to authenticated', f);
   end loop;
   -- conferência dos bytes: só o componente de servidor que lê o bucket (service_role); usuário nenhum declara o hash conferido
-  revoke all on function fis_trib_documento_conferir(uuid, text, bigint) from public, anon, authenticated;
-  grant execute on function fis_trib_documento_conferir(uuid, text, bigint) to service_role;
+  foreach f in array array['fis_trib_documento_objeto(uuid)', 'fis_trib_documento_conferir(uuid, text, bigint, uuid, text, timestamptz)'] loop
+    execute format('revoke all on function %s from public, anon, authenticated', f);
+    execute format('grant execute on function %s to service_role', f);
+  end loop;
 end $$;

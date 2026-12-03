@@ -16,7 +16,7 @@ import { temAcessoModulo } from "@/lib/nucleo/permissoes";
 import { exigirSessao } from "@/lib/nucleo/sessao";
 import { criarClienteServidor } from "@/lib/supabase/servidor";
 
-export type Resultado = { ok: boolean; erro?: string; mensagem?: string; id?: string; dados?: unknown };
+export type Resultado = { ok: boolean; erro?: string; mensagem?: string; id?: string; dados?: unknown; aviso?: string };  // aviso: concluiu, mas com ressalva (toast amarelo)
 
 const BUCKET = "fiscal";
 
@@ -351,7 +351,9 @@ export async function enviarDocumento(_: unknown, fd: FormData): Promise<Resulta
   }, p_vinculos: vinculos }, t(fd, "substitui_id") ? "Nova versão registrada; a anterior ficou no histórico." : "Documento enviado.");
   if (!r.ok || !r.id) return r;
   const c = await conferirNoServidor(r.id);  // o upload não depende da conferência: se falhar, fica o botão "Conferir arquivo"
-  return { ...r, mensagem: `${r.mensagem} ${c.ok ? c.mensagem : `Conferência do arquivo pendente: ${c.erro}`}` };
+  return c.ok
+    ? { ...r, mensagem: `${r.mensagem} ${c.mensagem}` }
+    : { ...r, aviso: `Documento enviado, mas o arquivo NÃO foi conferido (${c.erro}). Ele não serve de prova até ser conferido: use "Conferir arquivo".` };
 }
 
 /** Conferência dos BYTES no servidor (Edge Function fis-trib-documento-conferir, 0208): o hash vem do arquivo no bucket. */

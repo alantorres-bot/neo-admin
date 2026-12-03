@@ -39,7 +39,9 @@ begin
   drop function fis_trib_decisao_nesta_transacao(uuid, text);
   drop type fis_trib_status;
   drop function fis_trib_documento_pendencia(uuid);
-  drop function fis_trib_documento_conferir(uuid, text, bigint);
+  drop function fis_trib_documento_conferir(uuid, text, bigint, uuid, text, timestamptz);
+  drop function fis_trib_documento_objeto(uuid);
+  drop function fis_trib_objeto_atual(text);
   drop table fis_trib_documentos_conferencias;
   drop table fis_trib_fontes;
   drop table fis_trib_ufs;

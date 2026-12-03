@@ -1,51 +1,51 @@
 // Edge Function do Fiscal (Central de Inteligência Tributária, migration 0208): CONFERE os bytes de um documento do bucket
-// "fiscal". Baixa o objeto pelo caminho registrado, calcula o SHA-256 aqui no servidor e grava a conferência com
-// fis_trib_documento_conferir (só service_role executa). Sem conferência "confere" sobre o objeto atual, o documento não
-// serve de prova para validar parâmetro tributário (docs/modulos/fiscal-difal.md, "Comprovação dos documentos").
+// "fiscal". Lógica e ordem dos passos em ../_shared/fis-trib-conferencia.ts (testada em tests/db/fis-trib-documento-conferir.test.ts);
+// aqui só a ligação com o Supabase. Sem conferência "confere" sobre o objeto atual, o documento não serve de prova para
+// validar parâmetro tributário (docs/modulos/fiscal-difal.md, "Comprovação dos documentos").
 //
-// Quem chama: SÓ um usuário logado que enxerga o documento (RLS) e pode lançar no Fiscal (analista ou acima):
-//   - automaticamente, logo depois do upload (enviarDocumento);
-//   - pelo botão "Conferir arquivo" do documento.
-// Corpo: { "documento_id": "<uuid de fis_documentos>" }. Resposta: { ok, resultado: "confere" | "diverge" }.
-// O hash vem SÓ dos bytes lidos aqui; nada que o navegador mande é usado como hash.
+// Quem chama: usuário logado que enxerga o documento (RLS) e pode lançar no Fiscal (analista ou acima), logo depois do
+// upload (enviarDocumento) ou pelo botão "Conferir arquivo". O gateway também exige JWT (supabase/config.toml).
+// Corpo: { "documento_id": "<uuid>" }. Resposta: { ok, resultado: "confere" | "diverge" } ou { erro }.
 //
 // Deploy: só por scripts/publicar.mjs (docs/PUBLICACAO.md, seção 4.1).
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { tratarConferencia, type DepsConferencia } from "../_shared/fis-trib-conferencia.ts";
 
 const responder = (corpo: unknown, status = 200) => new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
 
 Deno.serve(async (req) => {
-  if (req.method !== "POST") return responder({ erro: "Método não permitido." }, 405);
-  const autorizacao = req.headers.get("Authorization") ?? "";
-  if (!autorizacao) return responder({ erro: "Não autenticado." }, 401);
   const url = Deno.env.get("SUPABASE_URL");
   const chaveAnonima = Deno.env.get("SUPABASE_ANON_KEY");
   const chaveServico = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!url || !chaveAnonima || !chaveServico) return responder({ erro: "Função mal configurada." }, 500);
 
-  let corpo: { documento_id?: string } = {};
-  try { corpo = await req.json(); } catch { /* vazio */ }
-  if (!corpo.documento_id || !UUID.test(corpo.documento_id)) return responder({ erro: "Documento inválido." }, 400);
-
-  const comoUsuario = createClient(url, chaveAnonima, { global: { headers: { Authorization: autorizacao } } });
-  const { data: quem, error: erroUsuario } = await comoUsuario.auth.getUser();
-  if (erroUsuario || !quem.user) return responder({ erro: "Sessão inválida." }, 401);
-  // Lido COMO o usuário: se a RLS não deixa ver, para aqui.
-  const { data: doc } = await comoUsuario.from("fis_documentos").select("id, empresa_id, arquivo_path").eq("id", corpo.documento_id).maybeSingle();
-  if (!doc) return responder({ erro: "Documento não encontrado." }, 404);
-  const { data: pode } = await comoUsuario.rpc("fis_pode", { p_acao: "lancar", p_empresa: doc.empresa_id });
-  if (pode !== true) return responder({ erro: "Somente analista fiscal (ou acima) confere documentos." }, 403);
-  if (!doc.arquivo_path) return responder({ erro: "Documento sem arquivo." }, 409);
-
+  const comoUsuario = (autorizacao: string) => createClient(url, chaveAnonima, { global: { headers: { Authorization: autorizacao } } });
   const banco = createClient(url, chaveServico, { auth: { autoRefreshToken: false, persistSession: false } });
-  const { data: arquivo, error: erroArquivo } = await banco.storage.from("fiscal").download(doc.arquivo_path);
-  if (erroArquivo || !arquivo) return responder({ erro: "Arquivo do documento não encontrado no bucket fiscal." }, 404);
-  const bytes = await arquivo.arrayBuffer();
-  const sha256 = hex(await crypto.subtle.digest("SHA-256", bytes));
-
-  const { data: resultado, error } = await banco.rpc("fis_trib_documento_conferir", { p_documento: doc.id, p_sha256: sha256, p_tamanho: bytes.byteLength });
-  if (error) return responder({ erro: error.message }, 409);
-  return responder({ ok: true, resultado });
+  const deps: DepsConferencia = {
+    usuario: async (a) => (await comoUsuario(a).auth.getUser()).data.user?.id ?? null,
+    documentoComoUsuario: async (a, id) =>
+      (await comoUsuario(a).from("fis_documentos").select("id, empresa_id, arquivo_path").eq("id", id).maybeSingle()).data,
+    podeLancar: async (a, empresa) => (await comoUsuario(a).rpc("fis_pode", { p_acao: "lancar", p_empresa: empresa })).data === true,
+    objetoAtual: async (documento) => {
+      const { data, error } = await banco.rpc("fis_trib_documento_objeto", { p_documento: documento });
+      return error ? { ok: false, erro: error.message } : { ok: true, dados: data };
+    },
+    baixar: async (caminho) => {
+      const { data, error } = await banco.storage.from("fiscal").download(caminho);
+      if (error) {
+        const status = (error as { status?: number; statusCode?: string }).status ?? Number((error as { statusCode?: string }).statusCode);
+        if (status === 404 || status === 400) return null;
+        throw error;
+      }
+      return new Uint8Array(await data.arrayBuffer());
+    },
+    conferir: async (args) => {
+      const { data, error } = await banco.rpc("fis_trib_documento_conferir", args);
+      return error ? { ok: false, erro: error.message } : { ok: true, dados: data };
+    },
+  };
+  let corpo: unknown = null;
+  try { corpo = await req.json(); } catch { /* vazio: tratarConferencia responde 400 */ }
+  const r = await tratarConferencia({ method: req.method, autorizacao: req.headers.get("Authorization"), corpo }, deps);
+  return responder(r.corpo, r.status);
 });

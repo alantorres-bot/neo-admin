@@ -48,7 +48,11 @@ Não existe no Neo Admin nada de DIFAL, `ICMSUFDest` ou `indIEDest` (busca em `l
 | Carga do painel da Fase 0 em `fis_tarefas` | `../fase-0-painel-pendencias.md` | autorização de escrita em produção |
 | Recuperação por competência (tabela `fis_pc_competencias` com os estados de `recuperacao.ts`) | §5 | D-4 + primeiros arquivos do contador |
 
-## 3a. Teste de concorrência em PostgreSQL real (preparado, ainda não executado)
+## 3a. Teste de concorrência em PostgreSQL real
+
+Roda no GitHub Actions (`.github/workflows/fiscal-difal-concorrencia.yml`) a cada PR que mexe nas migrations: serviço
+`postgres:17` do próprio job, banco `neo_teste` vazio, migrations reais, dados fictícios. O job falha se os 2 testes não forem
+**executados** e aprovados (pulado não conta). Também dá para rodar localmente, como abaixo.
 
 O PGlite tem uma única conexão, então ali a concorrência só é coberta indiretamente: a exclusion constraint existe e barra a
 sobreposição em sequência. O teste `tests/db/fis-difal-concorrencia.pg.test.ts` abre **duas sessões `psql`**:
