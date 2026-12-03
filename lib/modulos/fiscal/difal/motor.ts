@@ -16,7 +16,7 @@ export type EntradaDifal = {
   aliquotaInterna: number;        // em %, ex.: 19 (sem o FCP)
   fcp: number;                    // em %, 0 quando não há
   metodo: Metodo;
-  fcpNoDivisor?: boolean;         // só M3
+  fcpNoDivisor?: boolean;         // obrigatório (true/false) no M3; proibido em M1/M2
   nfJaEmitida?: boolean;          // M2 muda o ICMS próprio: proibido sobre NF emitida
 };
 
@@ -55,7 +55,8 @@ export function calcularDifal(e: EntradaDifal): ResultadoDifal {
   const kn = taxa(e.aliquotaInterna, "Alíquota interna");
   const kf = taxa(e.fcp, "FCP");
   if (kn < ki) throw new Error("Alíquota interna menor que a interestadual: não há DIFAL a calcular; confira o parâmetro.");
-  if (e.metodo !== "M3" && e.fcpNoDivisor) throw new Error("FCP no divisor só existe no método M3 (base dupla).");
+  if (e.metodo !== "M3" && e.fcpNoDivisor !== undefined) throw new Error("FCP no divisor só existe no método M3 (base dupla).");
+  if (e.metodo === "M3" && typeof e.fcpNoDivisor !== "boolean") throw new Error("M3 exige informar se o FCP entra no divisor (parâmetro fcp_no_divisor).");
   if (e.metodo === "M2" && e.nfJaEmitida) {
     throw new Error("M2 (única por dentro) recalcula o ICMS próprio da NF: não pode ser aplicado sobre NF já emitida.");
   }

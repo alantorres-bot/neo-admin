@@ -1,6 +1,7 @@
 // Banco de teste: Postgres em memória (PGlite) com o mínimo do Supabase que as migrations usam.
 // Roda as migrations reais de supabase/migrations/, então testa o SQL que vai para produção.
 import { PGlite } from "@electric-sql/pglite";
+import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist"; // 0208: exclusion constraint da vigência
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -54,7 +55,7 @@ const PREPARO_SUPABASE = `
 `;
 
 export async function criarBanco(opcoes: { ate?: string } = {}): Promise<PGlite> {
-  const db = new PGlite();
+  const db = new PGlite({ extensions: { btree_gist } });
   await db.exec(PREPARO_SUPABASE);
   const pasta = join(process.cwd(), "supabase", "migrations");
   const arquivos = readdirSync(pasta).filter((f) => f.endsWith(".sql")).sort();

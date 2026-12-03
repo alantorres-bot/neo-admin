@@ -19,7 +19,7 @@ describe("motor de DIFAL: exemplo de referência", () => {
   });
 
   it("M3 dupla, FCP fora do divisor (8.641,975 arredonda para cima)", () => {
-    expect(calcularDifal({ ...base, metodo: "M3" })).toMatchObject({
+    expect(calcularDifal({ ...base, metodo: "M3", fcpNoDivisor: false })).toMatchObject({
       icmsOrigemCentavos: 1_200_000, baseDestinoCentavos: 10_864_198, difalCentavos: 864_198, fcpCentavos: 217_284,
       icmsOrigemRecalculado: false,
     });
@@ -32,7 +32,7 @@ describe("motor de DIFAL: exemplo de referência", () => {
   });
 
   it("M2 e M3 têm a mesma carga total, com repartição diferente", () => {
-    const m2 = calcularDifal({ ...base, metodo: "M2" }), m3 = calcularDifal({ ...base, metodo: "M3" });
+    const m2 = calcularDifal({ ...base, metodo: "M2" }), m3 = calcularDifal({ ...base, metodo: "M3", fcpNoDivisor: false });
     expect(m2.icmsOrigemCentavos + m2.difalCentavos).toBe(2_064_198);
     expect(m3.icmsOrigemCentavos + m3.difalCentavos).toBe(2_064_198);
     expect(m2.difalCentavos).not.toBe(m3.difalCentavos);
@@ -43,8 +43,10 @@ describe("motor de DIFAL: proteções", () => {
   it("M2 nunca é aplicado sobre NF já emitida", () => {
     expect(() => calcularDifal({ ...base, metodo: "M2", nfJaEmitida: true })).toThrow(/já emitida/);
   });
-  it("FCP no divisor só em M3", () => {
+  it("FCP no divisor só em M3, e no M3 é obrigatório (nunca supõe false)", () => {
     expect(() => calcularDifal({ ...base, metodo: "M1", fcpNoDivisor: true })).toThrow(/M3/);
+    expect(() => calcularDifal({ ...base, metodo: "M2", fcpNoDivisor: false })).toThrow(/M3/);
+    expect(() => calcularDifal({ ...base, metodo: "M3" })).toThrow(/fcp_no_divisor/);
   });
   it("recusa entradas inválidas", () => {
     expect(() => calcularDifal({ ...base, metodo: "M1", valorCentavos: 0 })).toThrow();
@@ -54,9 +56,9 @@ describe("motor de DIFAL: proteções", () => {
     expect(() => calcularDifal({ ...base, metodo: "X" as never })).toThrow(/desconhecido/);
   });
   it("sem FCP, o FCP é zero em todos os métodos", () => {
-    for (const metodo of ["M1", "M2", "M3"] as const) expect(calcularDifal({ ...base, fcp: 0, metodo }).fcpCentavos).toBe(0);
+    for (const metodo of ["M1", "M2", "M3"] as const) expect(calcularDifal({ ...base, fcp: 0, metodo, fcpNoDivisor: metodo === "M3" ? false : undefined }).fcpCentavos).toBe(0);
   });
   it("interna igual à interestadual: DIFAL zero", () => {
-    expect(calcularDifal({ ...base, aliquotaInterna: 12, fcp: 0, metodo: "M3" }).difalCentavos).toBe(0);
+    expect(calcularDifal({ ...base, aliquotaInterna: 12, fcp: 0, metodo: "M3", fcpNoDivisor: false }).difalCentavos).toBe(0);
   });
 });

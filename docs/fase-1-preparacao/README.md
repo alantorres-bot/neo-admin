@@ -3,6 +3,8 @@
 Situação em 02/12/2026: **D-1 aprovada pelo Alan** (`docs/modulos/fiscal-difal.md`).
 - A migration está ativada em `supabase/migrations/0208_fiscal_difal_parametros.sql` e testada em PGlite.
 - Ainda **não foi aplicada em produção**: aplicar e registrar é tarefa do Alan, depois do merge.
+- A migration usa a extensão `btree_gist` (exclusion constraint). No Supabase ela é criada no schema `extensions`.
+- Decisões de segurança: `docs/modulos/fiscal-difal.md`, "Segurança: fronteira de confiança".
 - A especificação vigente está em `docs/modulos/fiscal-difal.md`.
 - Este arquivo guarda o levantamento e os desenhos de F2 e F6.
 
@@ -36,7 +38,7 @@ Não existe no Neo Admin nada de DIFAL, `ICMSUFDest` ou `indIEDest` (busca em `l
 
 | Item | Onde | Para ativar |
 |---|---|---|
-| Migration da base tributária | **ativada** em `supabase/migrations/0208_fiscal_difal_parametros.sql` (reversão: `0208_reverter.sql`); testes em `tests/db/fis-difal-parametros.test.ts` | aplicar e registrar em produção (Alan), depois do merge |
+| Migration da base tributária | **ativada** em `supabase/migrations/0208_fiscal_difal_parametros.sql` (reversão: `0208_reverter.sql`, que **aborta se houver qualquer fonte, parâmetro, vínculo, cálculo ou decisão de parâmetro**; só as 27 UFs não impedem); testes em `tests/db/fis-difal-parametros.test.ts` | aplicar e registrar em produção (Alan), depois do merge |
 | Tabelas de NF (F2): `fis_nfe_saida`, `fis_nfe_saida_itens` | desenho no §4 | P1, P2 e P4 do Consistem |
 | Carga do painel da Fase 0 em `fis_tarefas` | `../fase-0-painel-pendencias.md` | autorização de escrita em produção |
 | Recuperação por competência (tabela `fis_pc_competencias` com os estados de `recuperacao.ts`) | §5 | D-4 + primeiros arquivos do contador |

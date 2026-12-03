@@ -23,10 +23,15 @@ export type Parametro = {
 const vigeEm = (p: Parametro, data: string) => p.vigenciaInicio <= data && (p.vigenciaFim === null || data <= p.vigenciaFim);
 const casaNcm = (p: Parametro, ncm: string) => p.ncmPrefixo === null || ncm.startsWith(p.ncmPrefixo);
 
-/** Parâmetro vigente; NCM mais específico vence. Dois candidatos igualmente específicos = ambíguo (nunca escolhe sozinho). */
-export function parametroVigente(lista: Parametro[], uf: string, tipo: TipoParametro, ncm: string, data: string):
+/**
+ * Parâmetro vigente; NCM mais específico vence. Dois candidatos igualmente específicos = ambíguo (nunca escolhe sozinho).
+ * `soValidados`: cálculo definitivo considera só "validada" (um parâmetro em pesquisa não interfere nem substitui o validado).
+ * Mesma regra de fis_trib_vigente (0208).
+ */
+export function parametroVigente(lista: Parametro[], uf: string, tipo: TipoParametro, ncm: string, data: string, soValidados = false):
   { ok: true; parametro: Parametro } | { ok: false; motivo: "ausente" | "ambiguo"; candidatos: Parametro[] } {
-  const cands = lista.filter((p) => p.uf === uf && p.tipo === tipo && p.status !== "revogada" && vigeEm(p, data) && casaNcm(p, ncm));
+  const cands = lista.filter((p) => p.uf === uf && p.tipo === tipo && p.status !== "revogada" && (!soValidados || p.status === "validada")
+    && vigeEm(p, data) && casaNcm(p, ncm));
   if (cands.length === 0) return { ok: false, motivo: "ausente", candidatos: [] };
   const tam = (p: Parametro) => p.ncmPrefixo?.length ?? 0;
   const max = Math.max(...cands.map(tam));
@@ -40,49 +45,49 @@ export type Snapshot = {
   todosValidados: boolean;
 };
 
+export type Operacao = { uf: string; ncm: string; data: string; valorCentavos: number; aliquotaInterestadual: number; nfJaEmitida?: boolean };
+
 export type CalculoComParametros =
   | { ok: true; resultado: ResultadoDifal; snapshot: Snapshot; provisorio: boolean }
-  | { ok: false; erro: string; snapshot: Snapshot | null };
+  | { ok: false; erro: string };
 
 /**
- * Calcula o DIFAL de uma NF/item com os parâmetros vigentes. Sem `simulacao`, exige TODOS os parâmetros "validada";
+ * Calcula o DIFAL com os parâmetros vigentes. Sem `simulacao`, usa SÓ parâmetros "validada" (falta = erro);
  * em simulação aceita os demais e marca o resultado como provisório (nunca vira guia nem crédito).
- * FCP ausente = sem parâmetro de FCP cadastrado → erro (FCP zero também precisa estar cadastrado e validado).
+ * Exigidos sempre: aliquota_interna, fcp (FCP zero também precisa estar cadastrado) e metodo_calculo;
+ * no M3 também fcp_no_divisor — ausência é erro, nunca suposição de "false". Em M1/M2 ele não se aplica e fica fora do snapshot.
  */
-export function calcularComParametros(
-  lista: Parametro[],
-  op: { uf: string; ncm: string; data: string; valorCentavos: number; aliquotaInterestadual: number; nfJaEmitida?: boolean },
-  opcoes: { simulacao?: boolean } = {},
-): CalculoComParametros {
-  const tipos: TipoParametro[] = ["aliquota_interna", "fcp", "metodo_calculo", "fcp_no_divisor"];
-  const achados = tipos.map((t) => [t, parametroVigente(lista, op.uf, t, op.ncm, op.data)] as const);
-  const faltas = achados.filter(([t, r]) => !r.ok && !(t === "fcp_no_divisor" && r.motivo === "ausente"));
-  const usados = achados.flatMap(([, r]) => (r.ok ? [r.parametro] : []));
+export function calcularComParametros(lista: Parametro[], op: Operacao, opcoes: { simulacao?: boolean } = {}): CalculoComParametros {
+  const so = !opcoes.simulacao;
+  const busca = (t: TipoParametro) => parametroVigente(lista, op.uf, t, op.ncm, op.data, so);
+  const motivo = (t: TipoParametro, r: ReturnType<typeof busca>) =>
+    r.ok ? "" : `${t}: ${r.motivo === "ambiguo" ? "mais de um parâmetro vigente" : so ? "sem parâmetro validado vigente" : "sem parâmetro vigente"}`;
+  const base = (["aliquota_interna", "fcp", "metodo_calculo"] as const).map((t) => [t, busca(t)] as const);
+  const faltas = base.filter(([, r]) => !r.ok).map(([t, r]) => motivo(t, r));
+  if (faltas.length) return { ok: false, erro: faltas.join("; ") };
+  const usados = base.map(([, r]) => (r as { ok: true; parametro: Parametro }).parametro);
+  const [interna, fcp, met] = usados;
+  if (met.metodo === "M3") {
+    const r = busca("fcp_no_divisor");
+    if (!r.ok) return { ok: false, erro: motivo("fcp_no_divisor", r) };
+    usados.push(r.parametro);
+  }
   const snapshot: Snapshot = {
     uf: op.uf, ncm: op.ncm, data: op.data,
     parametros: usados.map(({ id, tipo, ncmPrefixo, percentual, metodo, booleano, vigenciaInicio, vigenciaFim, status }) =>
       ({ id, tipo, ncmPrefixo, percentual, metodo, booleano, vigenciaInicio, vigenciaFim, status })),
     todosValidados: usados.every((p) => p.status === "validada"),
   };
-  if (faltas.length) {
-    return { ok: false, snapshot, erro: faltas.map(([t, r]) => `${t}: ${r.ok ? "" : r.motivo === "ambiguo" ? "mais de um parâmetro vigente" : "sem parâmetro vigente"}`).join("; ") };
-  }
-  if (!snapshot.todosValidados && !opcoes.simulacao) {
-    return { ok: false, snapshot, erro: "Há parâmetro ainda não validado pelo contador: só é possível simular." };
-  }
-  const get = (t: TipoParametro) => usados.find((p) => p.tipo === t);
-  const metodo = get("metodo_calculo")?.metodo;
-  const interna = get("aliquota_interna")?.percentual;
-  const fcp = get("fcp")?.percentual;
-  if (!metodo || interna == null || fcp == null) return { ok: false, snapshot, erro: "Parâmetro sem valor preenchido." };
+  if (!met.metodo || interna.percentual == null || fcp.percentual == null) return { ok: false, erro: "Parâmetro sem valor preenchido." };
   const entrada: EntradaDifal = {
-    valorCentavos: op.valorCentavos, aliquotaInterestadual: op.aliquotaInterestadual, aliquotaInterna: interna, fcp, metodo,
-    fcpNoDivisor: metodo === "M3" ? (get("fcp_no_divisor")?.booleano ?? false) : undefined, nfJaEmitida: op.nfJaEmitida,
+    valorCentavos: op.valorCentavos, aliquotaInterestadual: op.aliquotaInterestadual, aliquotaInterna: interna.percentual,
+    fcp: fcp.percentual, metodo: met.metodo, nfJaEmitida: op.nfJaEmitida,
+    fcpNoDivisor: met.metodo === "M3" ? (usados[3].booleano as boolean) : undefined,
   };
   try {
     return { ok: true, resultado: calcularDifal(entrada), snapshot, provisorio: !snapshot.todosValidados };
   } catch (e) {
-    return { ok: false, snapshot, erro: (e as Error).message };
+    return { ok: false, erro: (e as Error).message };
   }
 }
 
@@ -98,10 +103,13 @@ export const parametroDaLinha = (l: LinhaParametro): Parametro => ({
   metodo: l.metodo, booleano: l.booleano, vigenciaInicio: l.vigencia_inicio, vigenciaFim: l.vigencia_fim, status: l.status,
 });
 
-/** Argumento de fis_difal_calculo_registrar. O banco decide "provisório" pelo snapshot; NF exige tudo validado. */
+/**
+ * Argumento de fis_difal_calculo_registrar. Vai só a OPERAÇÃO e o resultado do motor TS: o banco seleciona os parâmetros,
+ * monta o snapshot, recalcula e recusa se o resultado não for idêntico (o snapshot local nunca é enviado).
+ */
 export function registroDoCalculo(
-  calculo: Extract<CalculoComParametros, { ok: true }>, entrada: Record<string, unknown>,
+  calculo: Extract<CalculoComParametros, { ok: true }>, op: Operacao,
   contexto: "simulacao" | "nfe" = "simulacao", chaveNfe: string | null = null,
 ) {
-  return { contexto, chave_nfe: chaveNfe, entrada, parametros: calculo.snapshot, resultado: calculo.resultado, versao_motor: calculo.resultado.versaoMotor };
+  return { contexto, chave_nfe: chaveNfe, entrada: op, resultado: calculo.resultado, versao_motor: calculo.resultado.versaoMotor };
 }

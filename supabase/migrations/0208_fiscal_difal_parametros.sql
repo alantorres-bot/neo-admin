@@ -3,19 +3,32 @@
 -- Decisão D-1 (aprovada pelo Alan em 02/12/2026; docs/modulos/fiscal-difal.md): o Neo Admin é o dono dos parâmetros e do
 -- motor; a Vigilância Fiscal só os consumirá validados, por API versionada (fase futura). Testes: tests/db/fis-difal-parametros.test.ts.
 --
--- O que cria (reaproveita do Fiscal: fis_pode/fis_exigir/fis_papel_atual, fis_documentos, fis_decisoes, fn_auditoria):
---  - fis_trib_ufs: as 27 UFs (dado geográfico; nenhum dado tributário é carregado aqui);
---  - fis_trib_fontes: fonte normativa ou documental de cada parâmetro (lei, decreto, portal, resposta do contador…);
---  - fis_trib_parametros: alíquota interna, FCP (por NCM), método M1/M2/M3 e FCP no divisor, por UF e vigência;
---  - fis_difal_calculos: cada cálculo com o SNAPSHOT dos parâmetros usados (imutável).
--- Regras inegociáveis garantidas no banco:
---  - nenhum parâmetro nasce "validada" (gatilho); todo parâmetro nasce com pelo menos uma fonte;
---  - só o papel "contador" (cadastrado em fis_membros) valida, com evidência registrada; parâmetro validado não muda de
---    valor (corrige-se revogando e cadastrando outro); duas validações com vigência sobreposta são recusadas;
---  - cálculo com qualquer parâmetro não validado é gravado como provisório (nunca vira guia nem crédito).
--- Sem interruptor: nada aqui roda sozinho nem fala com terceiros.
--- Reversão: docs/fase-1-preparacao/0208_reverter.sql.
+-- Cria: fis_trib_ufs (27 UFs, dado geográfico), fis_trib_fontes, fis_trib_parametros (+ vínculos com fontes) e
+-- fis_difal_calculos (cálculo com snapshot). Nenhum dado tributário é carregado.
+--
+-- FRONTEIRA DE CONFIANÇA (revisão de segurança do PR #46):
+--  - Escrita só pelas funções SECURITY DEFINER deste arquivo. INSERT/UPDATE/DELETE/TRUNCATE revogados de anon,
+--    authenticated E service_role (service_role ignora RLS, então RLS não o contém).
+--  - As regras estão nos GATILHOS, não só nas funções: mesmo quem tenha privilégio de escrita (dono das tabelas) não valida
+--    sem ser o contador logado, sem fonte com documento e sem decisão registrada na mesma transação; não altera valor,
+--    abrangência, vigência, origem nem evidência depois do cadastro; não grava cálculo que o banco não reproduza.
+--  - Nenhuma variável de sessão libera nada (a antiga fis.trib_validando foi removida).
+--  - Vigência sobreposta de validados é barrada por EXCLUSION CONSTRAINT (vale sob concorrência).
+--  - O banco é a âncora do cálculo: seleciona os parâmetros pela operação, monta o snapshot com os registros reais,
+--    recalcula (difal-1) e só grava se o resultado do motor TypeScript for idêntico. Snapshot enviado pelo cliente é ignorado.
+--  - Limite conhecido: superusuário do Postgres pode desligar gatilhos; isso está fora do alcance de qualquer migration.
+-- Reversão: docs/fase-1-preparacao/0208_reverter.sql (aborta se houver qualquer dado além das 27 UFs).
 -- =========================================================
+
+-- btree_gist: igualdade de texto dentro da exclusion constraint da vigência.
+do $$
+begin
+  if exists (select 1 from pg_namespace where nspname = 'extensions') then
+    create extension if not exists btree_gist with schema extensions;
+  else
+    create extension if not exists btree_gist;
+  end if;
+end $$;
 
 -- 1) UFs ------------------------------------------------------------------------------------------------------------------
 create table fis_trib_ufs (
@@ -30,21 +43,31 @@ insert into fis_trib_ufs (uf, nome, codigo_ibge) values
   ('BA', 'Bahia', 29), ('MG', 'Minas Gerais', 31), ('ES', 'Espírito Santo', 32), ('RJ', 'Rio de Janeiro', 33), ('SP', 'São Paulo', 35),
   ('PR', 'Paraná', 41), ('SC', 'Santa Catarina', 42), ('RS', 'Rio Grande do Sul', 43), ('MS', 'Mato Grosso do Sul', 50),
   ('MT', 'Mato Grosso', 51), ('GO', 'Goiás', 52), ('DF', 'Distrito Federal', 53);
+create trigger trg_fis_trib_ufs_imutavel before update or delete on fis_trib_ufs for each row execute function fn_bloquear_alteracao();
 
--- 2) FONTES ---------------------------------------------------------------------------------------------------------------
+-- 2) FONTES (imutáveis) ---------------------------------------------------------------------------------------------------
+-- A natureza vem do TIPO, nunca de um indicador preenchido por quem cadastra:
+--   normativa (lei, decreto, convênio, resolução, portaria) | administrativa (portal da SEFAZ) |
+--   profissional (parecer, resposta do contador — NÃO é publicação oficial) | outro.
+-- Para VALIDAR é obrigatório documento anexado (fis_documentos vigente, real, com hash): cópia da norma publicada, do
+-- parecer ou da resposta. Fonte não muda depois de criada; corrige-se cadastrando outra.
 create table fis_trib_fontes (
   id uuid primary key default gen_random_uuid(),
-  tipo text not null check (tipo in ('lei', 'decreto', 'convenio', 'resolucao', 'portal_sefaz', 'parecer', 'resposta_contador', 'outro')),
-  referencia text not null check (length(trim(referencia)) >= 5),   -- ex.: "Dec. 42.843/2022 (PB), art. X"
+  tipo text not null check (tipo in ('lei', 'decreto', 'convenio', 'resolucao', 'portaria', 'portal_sefaz', 'parecer', 'resposta_contador', 'outro')),
+  natureza text generated always as (case
+    when tipo in ('lei', 'decreto', 'convenio', 'resolucao', 'portaria') then 'normativa'
+    when tipo = 'portal_sefaz' then 'administrativa'
+    when tipo in ('parecer', 'resposta_contador') then 'profissional'
+    else 'outro' end) stored,
+  referencia text not null check (length(trim(referencia)) >= 5),
   url text,
-  documento_id uuid references fis_documentos(id),                   -- cópia guardada no repositório fiscal
-  texto_oficial boolean not null default false,                      -- lido no diário oficial (não em site de terceiros)
+  documento_id uuid references fis_documentos(id),
   consultada_em date not null default fis_hoje(),
-  criado_por uuid references perfis(id) default auth.uid(),
+  criado_por uuid not null references perfis(id),
   criado_em timestamptz not null default now()
 );
-create trigger trg_fis_trib_fontes_sem_delete before delete on fis_trib_fontes for each row execute function fn_bloquear_delete();
-create trigger trg_aud_fis_trib_fontes after insert or update on fis_trib_fontes for each row execute function fn_auditoria();
+create trigger trg_fis_trib_fontes_imutavel before update or delete on fis_trib_fontes for each row execute function fn_bloquear_alteracao();
+create trigger trg_aud_fis_trib_fontes after insert on fis_trib_fontes for each row execute function fn_auditoria();
 
 -- 3) PARÂMETROS -----------------------------------------------------------------------------------------------------------
 create type fis_trib_status as enum ('pesquisada', 'pendente', 'controvertida', 'validada', 'revogada');
@@ -58,11 +81,11 @@ create table fis_trib_parametros (
   metodo text check (metodo in ('M1', 'M2', 'M3')),
   booleano boolean,
   vigencia_inicio date not null,
-  vigencia_fim date,
+  vigencia_fim date,                                                 -- inclusiva; nula = em aberto
   status fis_trib_status not null default 'pesquisada',
   observacao text,
   substitui_id uuid references fis_trib_parametros(id),
-  cadastrado_por uuid references perfis(id) default auth.uid(),
+  cadastrado_por uuid not null references perfis(id),
   cadastrado_em timestamptz not null default now(),
   alterado_por uuid references perfis(id),
   alterado_em timestamptz,
@@ -74,9 +97,13 @@ create table fis_trib_parametros (
                    when 'fcp' then percentual is not null and metodo is null and booleano is null
                    when 'metodo_calculo' then metodo is not null and percentual is null and booleano is null
                    else booleano is not null and percentual is null and metodo is null end),
-  check (status <> 'validada' or (validado_por is not null and validado_em is not null and length(trim(validacao_evidencia)) >= 5))
+  check (status <> 'validada' or (validado_por is not null and validado_em is not null and length(trim(validacao_evidencia)) >= 5)),
+  -- Dois validados da mesma UF/tipo/NCM nunca se sobrepõem no tempo, nem com transações concorrentes.
+  constraint fis_trib_parametros_sem_sobreposicao exclude using gist (
+    uf with =, tipo with =, (coalesce(ncm_prefixo, '*')) with =, (daterange(vigencia_inicio, vigencia_fim, '[]')) with &&
+  ) where (status = 'validada')
 );
-comment on table fis_trib_parametros is 'Parâmetros de DIFAL por UF. Só "validada" (pelo contador) entra em cálculo definitivo; o resto só em simulação.';
+comment on table fis_trib_parametros is 'Parâmetros de DIFAL por UF. Só "validada" (pelo contador) entra em cálculo de NF; o resto só em simulação.';
 create index idx_fis_trib_parametros_busca on fis_trib_parametros (uf, tipo, vigencia_inicio) where status <> 'revogada';
 create trigger trg_fis_trib_parametros_sem_delete before delete on fis_trib_parametros for each row execute function fn_bloquear_delete();
 create trigger trg_aud_fis_trib_parametros after insert or update on fis_trib_parametros for each row execute function fn_auditoria();
@@ -85,56 +112,259 @@ create table fis_trib_parametros_fontes (
   parametro_id uuid not null references fis_trib_parametros(id),
   fonte_id uuid not null references fis_trib_fontes(id),
   papel text not null default 'pesquisa' check (papel in ('pesquisa', 'validacao')),
-  primary key (parametro_id, fonte_id)
+  vinculado_por uuid not null references perfis(id),
+  vinculado_em timestamptz not null default now(),
+  primary key (parametro_id, fonte_id, papel)
 );
-create trigger trg_fis_trib_parametros_fontes_sem_delete before delete on fis_trib_parametros_fontes for each row execute function fn_bloquear_delete();
+create trigger trg_fis_trib_parametros_fontes_imutavel before update or delete on fis_trib_parametros_fontes
+  for each row execute function fn_bloquear_alteracao();
 
--- Integridade que nem função nem service role contornam.
-create function fis_trib_parametros_regras() returns trigger language plpgsql as $$
+-- Decisão registrada NESTA transação, por ESTE usuário, com justificativa: prova de que a mudança passou pelo fluxo do módulo.
+create function fis_trib_decisao_nesta_transacao(p_id uuid, p_decisao text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from fis_decisoes d where d.alvo = 'trib_parametro' and d.alvo_id = p_id and d.decisao = p_decisao
+                   and d.em = now() and d.usuario_id = auth.uid() and length(trim(coalesce(d.justificativa, ''))) >= 5)
+$$;
+
+create function fis_trib_parametros_regras() returns trigger language plpgsql set search_path = public as $$
+declare
+  -- colunas do ciclo de vida; TODO o resto (valor, abrangência, vigência, origem, autoria do cadastro) é imutável
+  v_mutaveis text[] := array['status', 'alterado_por', 'alterado_em', 'validado_por', 'validado_em', 'validacao_evidencia'];
 begin
+  if auth.uid() is null then raise exception 'Parâmetros tributários só mudam por usuário identificado, pelas funções do módulo.'; end if;
+
   if tg_op = 'INSERT' then
-    if new.status in ('validada', 'revogada') then raise exception 'Parâmetro novo nasce pesquisada, pendente ou controvertida.'; end if;
+    if new.status not in ('pesquisada', 'pendente', 'controvertida') then raise exception 'Parâmetro novo nasce pesquisada, pendente ou controvertida.'; end if;
+    if new.cadastrado_por is distinct from auth.uid() or new.alterado_por is not null or new.validado_por is not null
+       or new.validado_em is not null or new.validacao_evidencia is not null then
+      raise exception 'Autoria do cadastro inválida.';
+    end if;
+    if not fis_pode('lancar') then raise exception 'Somente analista fiscal, revisor, contador ou administrador cadastra parâmetros.'; end if;
     return new;
   end if;
+
   if old.status = 'revogada' then raise exception 'Parâmetro revogado não muda.'; end if;
-  if old.status = 'validada' and (new.uf, new.tipo, new.ncm_prefixo, new.percentual, new.metodo, new.booleano, new.vigencia_inicio)
-       is distinct from (old.uf, old.tipo, old.ncm_prefixo, old.percentual, old.metodo, old.booleano, old.vigencia_inicio) then
-    raise exception 'Parâmetro validado não muda de valor: revogue e cadastre outro.';
+  if (to_jsonb(new) - v_mutaveis) is distinct from (to_jsonb(old) - v_mutaveis) then
+    raise exception 'Valor, abrangência, vigência e origem do parâmetro não mudam: revogue e cadastre outro.';
   end if;
-  if old.status = 'validada' and new.status not in ('validada', 'revogada') then raise exception 'Parâmetro validado só pode ser revogado.'; end if;
-  if new.status = 'validada' and old.status <> 'validada' and coalesce(current_setting('fis.trib_validando', true), '') <> 'sim' then
-    raise exception 'Validação só pela função fis_trib_parametro_validar.';
+  if new.status = old.status then raise exception 'Nada a mudar: só a situação do parâmetro muda.'; end if;
+  if new.alterado_por is distinct from auth.uid() or new.alterado_em is distinct from now() then raise exception 'Autoria da alteração inválida.'; end if;
+  if not fis_trib_decisao_nesta_transacao(new.id, case when new.status = 'validada' then 'validada' else 'status:' || new.status end) then
+    raise exception 'Mudança de situação só pelas funções do módulo, com justificativa registrada.';
+  end if;
+
+  if new.status = 'validada' then
+    if fis_papel_atual() is distinct from 'contador' then raise exception 'Somente o contador valida parâmetros tributários.'; end if;
+    if new.validado_por is distinct from auth.uid() or new.validado_em is distinct from now() or length(trim(coalesce(new.validacao_evidencia, ''))) < 5 then
+      raise exception 'Validação sem autoria ou evidência.';
+    end if;
+    if not exists (select 1 from fis_trib_parametros_fontes v join fis_trib_fontes f on f.id = v.fonte_id
+                    join fis_documentos d on d.id = f.documento_id
+                    where v.parametro_id = new.id and v.papel = 'validacao' and v.vinculado_por = auth.uid()
+                      and d.situacao = 'vigente' and not d.ficticio and d.arquivo_path is not null) then
+      raise exception 'A validação exige fonte com documento anexado.';
+    end if;
+  else
+    -- quem validou, quando e com que evidência ficam como estavam (nulos se nunca validado; preservados na revogação)
+    if (new.validado_por, new.validado_em, new.validacao_evidencia) is distinct from (old.validado_por, old.validado_em, old.validacao_evidencia) then
+      raise exception 'A validação registrada não muda; validar só pela função de validação.';
+    end if;
+    if old.status = 'validada' then
+      if new.status <> 'revogada' then raise exception 'Parâmetro validado só pode ser revogado.'; end if;
+      if not fis_pode('validar') then raise exception 'Somente revisor, contador ou administrador revoga parâmetro validado.'; end if;
+    elsif not fis_pode('lancar') then
+      raise exception 'Sem permissão para mudar a situação.';
+    end if;
   end if;
   return new;
 end $$;
 create trigger trg_fis_trib_parametros_regras before insert or update on fis_trib_parametros
   for each row execute function fis_trib_parametros_regras();
 
--- 4) CÁLCULOS COM SNAPSHOT -------------------------------------------------------------------------------------------------
+-- Todo parâmetro tem pelo menos uma fonte, conferido no fim da transação (o vínculo é gravado depois da linha).
+create function fis_trib_parametro_tem_fonte() returns trigger language plpgsql set search_path = public as $$
+begin
+  if not exists (select 1 from fis_trib_parametros_fontes where parametro_id = new.id) then
+    raise exception 'Parâmetro sem fonte: nenhum parâmetro entra sem origem.';
+  end if;
+  return null;
+end $$;
+create constraint trigger trg_fis_trib_parametros_tem_fonte after insert on fis_trib_parametros
+  deferrable initially deferred for each row execute function fis_trib_parametro_tem_fonte();
+
+-- 4) MOTOR NO BANCO (versão difal-1, espelho exato de lib/modulos/fiscal/difal/motor.ts) ----------------------------------
+-- Frações de inteiros; arredondamento meio para cima só no fim, com div() (quociente inteiro exato, sem erro de divisão).
+create function fis_difal_calcular(p_valor bigint, p_inter numeric, p_interna numeric, p_fcp numeric, p_metodo text, p_fcp_no_divisor boolean)
+returns jsonb language plpgsql immutable set search_path = public as $$
+declare
+  d constant numeric := 1000000;
+  ki numeric := p_inter * 10000; kn numeric := p_interna * 10000; kf numeric := p_fcp * 10000; v numeric := p_valor;
+  dv numeric;
+  bo_n numeric; bo_d numeric; or_n numeric; or_d numeric; bd_n numeric; bd_d numeric; df_n numeric; df_d numeric; fc_n numeric; fc_d numeric;
+  r_difal bigint; r_fcp bigint;
+begin
+  if p_valor is null or p_valor <= 0 then raise exception 'Valor da operação inválido.'; end if;
+  if ki is null or kn is null or kf is null or p_metodo is null then raise exception 'Parâmetro sem valor.'; end if;
+  if ki <> trunc(ki) or kn <> trunc(kn) or kf <> trunc(kf) then raise exception 'Percentual com mais de 4 casas decimais.'; end if;
+  if ki < 0 or kn < 0 or kf < 0 or ki >= d or kn >= d or kf >= d then raise exception 'Percentual fora de 0 a 100.'; end if;
+  if kn < ki then raise exception 'Alíquota interna menor que a interestadual: confira o parâmetro.'; end if;
+  if p_metodo <> 'M3' and p_fcp_no_divisor is not null then raise exception 'FCP no divisor só existe no método M3.'; end if;
+  if p_metodo = 'M1' then
+    bo_n := v; bo_d := 1; or_n := v * ki; or_d := d; bd_n := v; bd_d := 1; df_n := v * (kn - ki); df_d := d;
+  elsif p_metodo = 'M2' then
+    bo_n := v * (d - ki); bo_d := d - kn; or_n := bo_n * ki; or_d := bo_d * d; bd_n := bo_n; bd_d := bo_d;
+    df_n := bo_n * (kn - ki); df_d := bo_d * d;
+  elsif p_metodo = 'M3' then
+    if p_fcp_no_divisor is null then raise exception 'M3 exige o parâmetro FCP no divisor.'; end if;
+    dv := d - kn - case when p_fcp_no_divisor then kf else 0 end;
+    if dv <= 0 then raise exception 'Divisor da base dupla não positivo.'; end if;
+    bo_n := v; bo_d := 1; or_n := v * ki; or_d := d; bd_n := v * (d - ki); bd_d := dv;
+    df_n := bd_n * kn - v * ki * dv; df_d := dv * d;
+  else
+    raise exception 'Método desconhecido: %', p_metodo;
+  end if;
+  fc_n := bd_n * kf; fc_d := bd_d * d;
+  if df_n < 0 then raise exception 'DIFAL negativo: parâmetros incoerentes.'; end if;
+  r_difal := div(2 * df_n + df_d, 2 * df_d); r_fcp := div(2 * fc_n + fc_d, 2 * fc_d);
+  return jsonb_build_object(
+    'metodo', p_metodo,
+    'baseOrigemCentavos', div(2 * bo_n + bo_d, 2 * bo_d)::bigint,
+    'icmsOrigemCentavos', div(2 * or_n + or_d, 2 * or_d)::bigint,
+    'icmsOrigemRecalculado', p_metodo = 'M2',
+    'baseDestinoCentavos', div(2 * bd_n + bd_d, 2 * bd_d)::bigint,
+    'difalCentavos', r_difal, 'fcpCentavos', r_fcp, 'totalDestinoCentavos', r_difal + r_fcp,
+    'versaoMotor', 'difal-1');
+end $$;
+
+-- Parâmetro vigente: UF, tipo, data, NCM mais específico; empate = ambíguo; nada vigente = ausente. Nunca preenche lacuna.
+create function fis_trib_vigente(p_uf text, p_tipo text, p_ncm text, p_data date, p_so_validados boolean) returns fis_trib_parametros
+language plpgsql stable set search_path = public as $$
+declare r fis_trib_parametros; v_n int; v_id uuid;
+begin
+  with c as (
+    select id, length(coalesce(ncm_prefixo, '')) as l from fis_trib_parametros
+     where uf = p_uf and tipo = p_tipo and status <> 'revogada' and (not p_so_validados or status = 'validada')
+       and vigencia_inicio <= p_data and (vigencia_fim is null or p_data <= vigencia_fim)
+       and (ncm_prefixo is null or p_ncm like ncm_prefixo || '%')),
+  t as (select id from c where l = (select max(l) from c))
+  select (select count(*) from t), (select min(id::text)::uuid from t) into v_n, v_id;
+  if v_n = 0 then
+    raise exception '%: sem parâmetro %vigente para % em %.', p_tipo, case when p_so_validados then 'validado ' else '' end, p_uf, to_char(p_data, 'DD/MM/YYYY');
+  end if;
+  if v_n > 1 then raise exception '%: mais de um parâmetro vigente igualmente específico para % (ambíguo).', p_tipo, p_uf; end if;
+  select * into r from fis_trib_parametros where id = v_id;
+  return r;
+end $$;
+
+create function fis_trib_parametro_json(r fis_trib_parametros) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', r.id, 'tipo', r.tipo, 'ncmPrefixo', r.ncm_prefixo, 'percentual', r.percentual, 'metodo', r.metodo,
+    'booleano', r.booleano, 'vigenciaInicio', r.vigencia_inicio, 'vigenciaFim', r.vigencia_fim, 'status', r.status)
+$$;
+
+-- Monta o cálculo a partir da OPERAÇÃO: entrada normalizada, snapshot com os registros reais, resultado e "provisório".
+-- Simulação aceita parâmetros não validados (provisório); NF usa só validados e nunca M2 (recalcularia o ICMS próprio).
+create function fis_difal_montar(p_contexto text, p_entrada jsonb) returns jsonb
+language plpgsql stable set search_path = public as $$
+declare
+  v_uf text := upper(p_entrada ->> 'uf');
+  v_ncm text := p_entrada ->> 'ncm';
+  v_data date; v_valor bigint; v_inter numeric; v_emitida boolean;
+  v_nfe boolean := p_contexto = 'nfe';
+  a fis_trib_parametros; f fis_trib_parametros; m fis_trib_parametros; x fis_trib_parametros;
+  v_params jsonb; v_todos boolean;
+begin
+  if p_contexto is null or p_contexto not in ('simulacao', 'nfe') then raise exception 'Contexto inválido.'; end if;
+  if jsonb_typeof(p_entrada) is distinct from 'object' then raise exception 'Operação ausente.'; end if;
+  if not exists (select 1 from fis_trib_ufs where uf = v_uf) then raise exception 'UF inválida.'; end if;
+  if v_ncm is null or v_ncm !~ '^[0-9]{8}$' then raise exception 'NCM deve ter 8 dígitos.'; end if;
+  if coalesce(p_entrada ->> 'valorCentavos', '') !~ '^[0-9]{1,15}$' then raise exception 'valorCentavos deve ser inteiro positivo.'; end if;
+  begin
+    v_data := (p_entrada ->> 'data')::date;
+    v_valor := (p_entrada ->> 'valorCentavos')::bigint;
+    v_inter := (p_entrada ->> 'aliquotaInterestadual')::numeric;
+    v_emitida := coalesce((p_entrada ->> 'nfJaEmitida')::boolean, false);
+  exception when others then raise exception 'Operação com campo inválido.';
+  end;
+  if v_data is null or v_inter is null then raise exception 'Operação incompleta: data e aliquotaInterestadual.'; end if;
+  if v_nfe then v_emitida := true; end if;
+
+  a := fis_trib_vigente(v_uf, 'aliquota_interna', v_ncm, v_data, v_nfe);
+  f := fis_trib_vigente(v_uf, 'fcp', v_ncm, v_data, v_nfe);
+  m := fis_trib_vigente(v_uf, 'metodo_calculo', v_ncm, v_data, v_nfe);
+  if m.metodo = 'M2' and v_emitida then
+    raise exception 'M2 (única por dentro) recalcula o ICMS próprio da NF: não pode ser aplicado sobre NF já emitida.';
+  end if;
+  v_params := jsonb_build_array(fis_trib_parametro_json(a), fis_trib_parametro_json(f), fis_trib_parametro_json(m));
+  if m.metodo = 'M3' then
+    x := fis_trib_vigente(v_uf, 'fcp_no_divisor', v_ncm, v_data, v_nfe);   -- obrigatório no M3: nunca supõe false
+    v_params := v_params || jsonb_build_array(fis_trib_parametro_json(x));
+  end if;
+  v_todos := not exists (select 1 from jsonb_array_elements(v_params) e where e ->> 'status' <> 'validada');
+  return jsonb_build_object(
+    'entrada', jsonb_build_object('uf', v_uf, 'ncm', v_ncm, 'data', v_data, 'valorCentavos', v_valor,
+                                  'aliquotaInterestadual', v_inter, 'nfJaEmitida', v_emitida),
+    'parametros', jsonb_build_object('uf', v_uf, 'ncm', v_ncm, 'data', v_data, 'parametros', v_params, 'todosValidados', v_todos),
+    'resultado', fis_difal_calcular(v_valor, v_inter, a.percentual, f.percentual, m.metodo, case when m.metodo = 'M3' then x.booleano end),
+    'provisorio', not v_todos);
+end $$;
+
+-- 5) CÁLCULOS (imutáveis, com hash) ----------------------------------------------------------------------------------------
 create table fis_difal_calculos (
   id uuid primary key default gen_random_uuid(),
   contexto text not null check (contexto in ('simulacao', 'nfe')),
   chave_nfe text check (chave_nfe ~ '^[0-9]{44}$'),
   entrada jsonb not null,
-  parametros jsonb not null,            -- snapshot (lib/modulos/fiscal/difal/parametros.ts: Snapshot)
+  parametros jsonb not null,            -- snapshot montado pelo banco (fis_difal_montar)
   resultado jsonb not null,
   provisorio boolean not null,
-  versao_motor text not null,
-  calculado_por uuid references perfis(id) default auth.uid(),
+  versao_motor text not null check (versao_motor in ('difal-1')),
+  integridade_sha256 text not null check (integridade_sha256 ~ '^[0-9a-f]{64}$'),
+  calculado_por uuid not null references perfis(id),
   calculado_em timestamptz not null default now(),
-  check (contexto = 'simulacao' or chave_nfe is not null)
+  check ((contexto = 'nfe') = (chave_nfe is not null)),
+  check (contexto = 'simulacao' or not provisorio)
 );
 create trigger trg_fis_difal_calculos_imutavel before update or delete on fis_difal_calculos for each row execute function fn_bloquear_alteracao();
 
--- 5) FUNÇÕES ---------------------------------------------------------------------------------------------------------------
+-- Hash independe do fuso da sessão (instante em UTC com microssegundos).
+create function fis_difal_hash(c fis_difal_calculos) returns text language sql immutable as $$
+  select encode(sha256(convert_to(jsonb_build_object('contexto', c.contexto, 'chave_nfe', c.chave_nfe, 'entrada', c.entrada,
+    'parametros', c.parametros, 'resultado', c.resultado, 'provisorio', c.provisorio, 'versao_motor', c.versao_motor,
+    'calculado_por', c.calculado_por, 'calculado_em', to_char(c.calculado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'))::text, 'UTF8')), 'hex')
+$$;
+
+-- Nenhum cálculo entra se o banco não reproduzir exatamente entrada, snapshot, resultado e "provisório" a partir da operação.
+create function fis_difal_calculos_conferir() returns trigger language plpgsql set search_path = public as $$
+declare m jsonb;
+begin
+  if auth.uid() is null or new.calculado_por is distinct from auth.uid() or new.calculado_em is distinct from now() then
+    raise exception 'Cálculo só por usuário identificado, pela função do módulo.';
+  end if;
+  m := fis_difal_montar(new.contexto, new.entrada);
+  if new.entrada is distinct from m -> 'entrada' or new.parametros is distinct from m -> 'parametros'
+     or new.resultado is distinct from m -> 'resultado' or new.provisorio is distinct from (m ->> 'provisorio')::boolean then
+    raise exception 'Cálculo não confere com os parâmetros cadastrados.';
+  end if;
+  if new.integridade_sha256 is distinct from fis_difal_hash(new) then raise exception 'Hash de integridade não confere.'; end if;
+  return new;
+end $$;
+create trigger trg_fis_difal_calculos_conferir before insert on fis_difal_calculos for each row execute function fis_difal_calculos_conferir();
+
+-- 6) FUNÇÕES DO MÓDULO -----------------------------------------------------------------------------------------------------
 create function fis_trib_fonte_registrar(p jsonb) returns uuid
 language plpgsql security definer set search_path = public as $$
-declare v_id uuid;
+declare v_id uuid; v_doc uuid := nullif(p ->> 'documento_id', '')::uuid; d fis_documentos;
 begin
   perform fis_exigir('lancar');
-  insert into fis_trib_fontes (tipo, referencia, url, documento_id, texto_oficial, consultada_em)
-  values (p ->> 'tipo', trim(p ->> 'referencia'), nullif(trim(p ->> 'url'), ''), nullif(p ->> 'documento_id', '')::uuid,
-          coalesce((p ->> 'texto_oficial')::boolean, false), coalesce(nullif(p ->> 'consultada_em', '')::date, fis_hoje()))
+  if p ? 'texto_oficial' then raise exception 'A natureza da fonte vem do tipo; anexe a cópia oficial como documento.'; end if;
+  if v_doc is not null then
+    select * into d from fis_documentos where id = v_doc;
+    if d.id is null or d.situacao <> 'vigente' or d.ficticio or d.arquivo_path is null then raise exception 'Documento da fonte inválido.'; end if;
+    perform fis_exigir('ler', d.empresa_id);
+  end if;
+  insert into fis_trib_fontes (tipo, referencia, url, documento_id, consultada_em, criado_por)
+  values (p ->> 'tipo', trim(p ->> 'referencia'), nullif(trim(p ->> 'url'), ''), v_doc,
+          coalesce(nullif(p ->> 'consultada_em', '')::date, fis_hoje()), auth.uid())
   returning id into v_id;
   return v_id;
 end $$;
@@ -143,25 +373,25 @@ create function fis_trib_parametro_registrar(p jsonb) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare
   v_id uuid;
-  v_fontes uuid[] := array(select jsonb_array_elements_text(coalesce(p -> 'fontes', '[]'::jsonb))::uuid);
+  v_fontes uuid[] := array(select distinct jsonb_array_elements_text(coalesce(p -> 'fontes', '[]'::jsonb))::uuid);
 begin
   perform fis_exigir('lancar');
   if cardinality(v_fontes) = 0 then raise exception 'Informe pelo menos uma fonte: nenhum parâmetro entra sem origem.'; end if;
   if exists (select 1 from unnest(v_fontes) f where not exists (select 1 from fis_trib_fontes where id = f)) then
     raise exception 'Fonte não encontrada.';
   end if;
-  insert into fis_trib_parametros (uf, tipo, ncm_prefixo, percentual, metodo, booleano, vigencia_inicio, vigencia_fim, status, observacao, substitui_id)
+  insert into fis_trib_parametros (uf, tipo, ncm_prefixo, percentual, metodo, booleano, vigencia_inicio, vigencia_fim, status, observacao, substitui_id, cadastrado_por)
   values (upper(p ->> 'uf'), p ->> 'tipo', nullif(p ->> 'ncm_prefixo', ''), (p ->> 'percentual')::numeric, nullif(p ->> 'metodo', ''),
           (p ->> 'booleano')::boolean, (p ->> 'vigencia_inicio')::date, nullif(p ->> 'vigencia_fim', '')::date,
           coalesce(nullif(p ->> 'status', ''), 'pesquisada')::fis_trib_status, nullif(trim(p ->> 'observacao'), ''),
-          nullif(p ->> 'substitui_id', '')::uuid)
+          nullif(p ->> 'substitui_id', '')::uuid, auth.uid())
   returning id into v_id;
-  insert into fis_trib_parametros_fontes (parametro_id, fonte_id) select v_id, unnest(v_fontes);
-  perform fis_registrar_decisao('trib_parametro', v_id, null, 'cadastrado', p ->> 'observacao', p);
+  insert into fis_trib_parametros_fontes (parametro_id, fonte_id, papel, vinculado_por) select v_id, unnest(v_fontes), 'pesquisa', auth.uid();
+  perform fis_registrar_decisao('trib_parametro', v_id, null, 'cadastrado', coalesce(nullif(trim(p ->> 'observacao'), ''), 'Cadastro do parâmetro'), p);
   return v_id;
 end $$;
 
--- Situação sem validar: pesquisada ↔ pendente ↔ controvertida; revogar (validado exige quem valida).
+-- Situação sem validar: pesquisada ↔ pendente ↔ controvertida; revogar (validado exige revisor, contador ou administrador).
 create function fis_trib_parametro_status(p_id uuid, p_status fis_trib_status, p_justificativa text) returns void
 language plpgsql security definer set search_path = public as $$
 declare r fis_trib_parametros;
@@ -171,62 +401,73 @@ begin
   if p_status = 'validada' then raise exception 'Use fis_trib_parametro_validar.'; end if;
   if length(trim(coalesce(p_justificativa, ''))) < 5 then raise exception 'Justifique a mudança.'; end if;
   perform fis_exigir(case when r.status = 'validada' then 'validar' else 'lancar' end);
-  update fis_trib_parametros set status = p_status, alterado_por = auth.uid(), alterado_em = now() where id = p_id;
   perform fis_registrar_decisao('trib_parametro', p_id, null, 'status:' || p_status, p_justificativa, jsonb_build_object('de', r.status));
+  update fis_trib_parametros set status = p_status, alterado_por = auth.uid(), alterado_em = now() where id = p_id;
 end $$;
 
--- Validação humana do contador: papel "contador" + evidência + fonte de validação com documento ou texto oficial.
+-- Validação humana do contador: papel "contador" + evidência + fonte com documento anexado. A fonte usada fica registrada.
 create function fis_trib_parametro_validar(p_id uuid, p_fonte uuid, p_evidencia text) returns void
 language plpgsql security definer set search_path = public as $$
-declare r fis_trib_parametros; f fis_trib_fontes;
+declare r fis_trib_parametros; f fis_trib_fontes; d fis_documentos;
 begin
-  if fis_papel_atual() is distinct from 'contador' then raise exception 'Somente o contador valida parâmetros tributários.'; end if;
+  if auth.uid() is null or fis_papel_atual() is distinct from 'contador' then raise exception 'Somente o contador valida parâmetros tributários.'; end if;
   select * into r from fis_trib_parametros where id = p_id for update;
   if r.id is null then raise exception 'Parâmetro não encontrado.'; end if;
   if r.status not in ('pesquisada', 'pendente', 'controvertida') then raise exception 'Parâmetro já %.', r.status; end if;
   select * into f from fis_trib_fontes where id = p_fonte;
-  if f.id is null or (f.documento_id is null and not f.texto_oficial) then
-    raise exception 'A validação exige fonte com documento anexado ou texto oficial conferido.';
+  select * into d from fis_documentos where id = f.documento_id;
+  if f.id is null or d.id is null or d.situacao <> 'vigente' or d.ficticio or d.arquivo_path is null then
+    raise exception 'A validação exige fonte com documento anexado (cópia da norma publicada, parecer ou resposta).';
   end if;
   if length(trim(coalesce(p_evidencia, ''))) < 5 then raise exception 'Descreva a evidência da validação.'; end if;
-  if exists (select 1 from fis_trib_parametros o
-              where o.id <> r.id and o.status = 'validada' and o.uf = r.uf and o.tipo = r.tipo
-                and o.ncm_prefixo is not distinct from r.ncm_prefixo
-                and o.vigencia_inicio <= coalesce(r.vigencia_fim, 'infinity') and r.vigencia_inicio <= coalesce(o.vigencia_fim, 'infinity')) then
-    raise exception 'Já existe parâmetro validado com vigência sobreposta: revogue ou encerre a vigência dele antes.';
-  end if;
-  perform set_config('fis.trib_validando', 'sim', true);
-  update fis_trib_parametros set status = 'validada', validado_por = auth.uid(), validado_em = now(), validacao_evidencia = trim(p_evidencia)
-   where id = p_id;
-  perform set_config('fis.trib_validando', '', true);
-  insert into fis_trib_parametros_fontes (parametro_id, fonte_id, papel) values (p_id, p_fonte, 'validacao')
-    on conflict (parametro_id, fonte_id) do nothing;
-  perform fis_registrar_decisao('trib_parametro', p_id, null, 'validada', p_evidencia, jsonb_build_object('fonte', p_fonte));
+  insert into fis_trib_parametros_fontes (parametro_id, fonte_id, papel, vinculado_por) values (p_id, p_fonte, 'validacao', auth.uid());
+  perform fis_registrar_decisao('trib_parametro', p_id, null, 'validada', p_evidencia,
+    jsonb_build_object('fonte', f.id, 'tipo', f.tipo, 'natureza', f.natureza, 'referencia', f.referencia, 'documento', d.id, 'sha256', d.sha256));
+  begin
+    update fis_trib_parametros set status = 'validada', validado_por = auth.uid(), validado_em = now(),
+           validacao_evidencia = trim(p_evidencia), alterado_por = auth.uid(), alterado_em = now()
+     where id = p_id;
+  exception when exclusion_violation then
+    raise exception 'Já existe parâmetro validado com vigência sobreposta (mesma UF, tipo e NCM): revogue-o antes.';
+  end;
 end $$;
 
--- Grava um cálculo do motor. Provisório é decidido aqui pelo snapshot, não por quem chama.
+-- Grava um cálculo: o banco monta snapshot e resultado pela operação; o resultado do motor TS tem de ser idêntico.
 create function fis_difal_calculo_registrar(p jsonb) returns uuid
 language plpgsql security definer set search_path = public as $$
-declare v_id uuid; v_prov boolean;
+declare v_m jsonb; v_c fis_difal_calculos;
 begin
   perform fis_exigir('lancar');
-  if jsonb_typeof(p -> 'parametros' -> 'parametros') <> 'array' or jsonb_array_length(p -> 'parametros' -> 'parametros') = 0 then
-    raise exception 'Cálculo sem snapshot de parâmetros.';
+  if coalesce(p ->> 'versao_motor', '') <> 'difal-1' then raise exception 'Versão do motor não suportada: %.', p ->> 'versao_motor'; end if;
+  v_m := fis_difal_montar(p ->> 'contexto', p -> 'entrada');
+  if (p -> 'resultado') is distinct from (v_m -> 'resultado') then
+    raise exception 'Resultado informado não confere com o cálculo do banco.';
   end if;
-  -- o snapshot só vale se cada parâmetro citado existir com a situação informada
-  if exists (select 1 from jsonb_array_elements(p -> 'parametros' -> 'parametros') e
-              where not exists (select 1 from fis_trib_parametros t where t.id = (e ->> 'id')::uuid and t.status::text = e ->> 'status')) then
-    raise exception 'Snapshot não confere com os parâmetros cadastrados.';
-  end if;
-  v_prov := exists (select 1 from jsonb_array_elements(p -> 'parametros' -> 'parametros') e where e ->> 'status' <> 'validada');
-  if v_prov and p ->> 'contexto' = 'nfe' then raise exception 'Cálculo de NF exige todos os parâmetros validados; use simulação.'; end if;
-  insert into fis_difal_calculos (contexto, chave_nfe, entrada, parametros, resultado, provisorio, versao_motor)
-  values (p ->> 'contexto', nullif(p ->> 'chave_nfe', ''), p -> 'entrada', p -> 'parametros', p -> 'resultado', v_prov, p ->> 'versao_motor')
-  returning id into v_id;
-  return v_id;
+  v_c.id := gen_random_uuid(); v_c.contexto := p ->> 'contexto'; v_c.chave_nfe := nullif(p ->> 'chave_nfe', '');
+  v_c.entrada := v_m -> 'entrada'; v_c.parametros := v_m -> 'parametros'; v_c.resultado := v_m -> 'resultado';
+  v_c.provisorio := (v_m ->> 'provisorio')::boolean; v_c.versao_motor := 'difal-1';
+  v_c.calculado_por := auth.uid(); v_c.calculado_em := now();
+  v_c.integridade_sha256 := fis_difal_hash(v_c);
+  insert into fis_difal_calculos select v_c.*;
+  return v_c.id;
 end $$;
 
--- 6) RLS E PRIVILÉGIOS ----------------------------------------------------------------------------------------------------
+-- Conferência posterior: o hash ainda bate e o resultado é reproduzível a partir do snapshot gravado.
+create function fis_difal_calculo_integro(p_id uuid) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare c fis_difal_calculos; v jsonb; p jsonb;
+begin
+  perform fis_exigir('ler');
+  select * into c from fis_difal_calculos where id = p_id;
+  if c.id is null then raise exception 'Cálculo não encontrado.'; end if;
+  select jsonb_object_agg(e ->> 'tipo', e) into p from jsonb_array_elements(c.parametros -> 'parametros') e;
+  v := fis_difal_calcular((c.entrada ->> 'valorCentavos')::bigint, (c.entrada ->> 'aliquotaInterestadual')::numeric,
+         (p -> 'aliquota_interna' ->> 'percentual')::numeric, (p -> 'fcp' ->> 'percentual')::numeric, p -> 'metodo_calculo' ->> 'metodo',
+         (p -> 'fcp_no_divisor' ->> 'booleano')::boolean);
+  return c.integridade_sha256 = fis_difal_hash(c) and v = c.resultado;
+end $$;
+
+-- 7) RLS E PRIVILÉGIOS ----------------------------------------------------------------------------------------------------
 alter table fis_trib_ufs enable row level security;
 alter table fis_trib_fontes enable row level security;
 alter table fis_trib_parametros enable row level security;
@@ -238,13 +479,27 @@ create policy fis_trib_parametros_ler on fis_trib_parametros for select to authe
 create policy fis_trib_parametros_fontes_ler on fis_trib_parametros_fontes for select to authenticated using (fis_pode('ler'));
 create policy fis_difal_calculos_ler on fis_difal_calculos for select to authenticated using (fis_pode('ler'));
 
+-- Tabelas: só leitura para quem não é dono (inclusive service_role, que ignora RLS). Escrita só pelas funções abaixo.
+revoke all on fis_trib_ufs, fis_trib_fontes, fis_trib_parametros, fis_trib_parametros_fontes, fis_difal_calculos
+  from public, anon, authenticated, service_role;
+grant select on fis_trib_ufs, fis_trib_fontes, fis_trib_parametros, fis_trib_parametros_fontes, fis_difal_calculos
+  to authenticated, service_role;
+
 do $$
 declare f text;
 begin
+  -- internas (gatilhos e auxiliares): ninguém de fora executa
+  foreach f in array array['fis_trib_decisao_nesta_transacao(uuid, text)', 'fis_trib_parametros_regras()', 'fis_trib_parametro_tem_fonte()',
+    'fis_difal_calcular(bigint, numeric, numeric, numeric, text, boolean)', 'fis_trib_vigente(text, text, text, date, boolean)',
+    'fis_trib_parametro_json(fis_trib_parametros)', 'fis_difal_montar(text, jsonb)', 'fis_difal_hash(fis_difal_calculos)',
+    'fis_difal_calculos_conferir()'] loop
+    execute format('revoke all on function %s from public, anon, authenticated, service_role', f);
+  end loop;
+  -- do módulo: só usuário logado (o papel é conferido dentro); service_role não precisa de nenhuma
   foreach f in array array['fis_trib_fonte_registrar(jsonb)', 'fis_trib_parametro_registrar(jsonb)',
     'fis_trib_parametro_status(uuid, fis_trib_status, text)', 'fis_trib_parametro_validar(uuid, uuid, text)',
-    'fis_difal_calculo_registrar(jsonb)'] loop
-    execute format('revoke all on function %s from public, anon', f);
-    execute format('grant execute on function %s to authenticated, service_role', f);
+    'fis_difal_calculo_registrar(jsonb)', 'fis_difal_calculo_integro(uuid)'] loop
+    execute format('revoke all on function %s from public, anon, service_role', f);
+    execute format('grant execute on function %s to authenticated', f);
   end loop;
 end $$;
