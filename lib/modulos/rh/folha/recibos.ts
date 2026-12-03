@@ -3,7 +3,7 @@
 // de 15/10/2026). Cada linha é arredondada em centavos; o líquido é proventos − descontos.
 import { fimDoMes, inicioDoMes, somarMeses } from "@/lib/modulos/rh/calendario";
 
-export const FORMAS = ["dias", "horas", "mensal_proporcional", "pct_salario_dias", "pct_base_dias", "fracao_salario", "valor"] as const;
+export const FORMAS = ["dias", "horas", "mensal_proporcional", "pct_salario_dias", "pct_base_dias", "fracao_salario", "valor", "horas_50", "horas_100", "dsr_horas_extras"] as const;
 export type Forma = (typeof FORMAS)[number];
 export const ROTULO_FORMA_RUBRICA: Record<Forma, string> = {
   dias: "Salário ÷ 30 × dias",
@@ -13,6 +13,9 @@ export const ROTULO_FORMA_RUBRICA: Record<Forma, string> = {
   pct_base_dias: "% da pessoa × base (Parâmetros) ÷ 30 × dias",
   fracao_salario: "Salário × fração (ex.: 1/3, 5%)",
   valor: "Valor digitado",
+  horas_50: "Salário ÷ 220 × 1,5 × horas",
+  horas_100: "Salário ÷ 220 × 2 × horas",
+  dsr_horas_extras: "Horas extras do recibo ÷ dias úteis × domingos e feriados",
 };
 
 export type ChaveParametro = "assiduidade_mensal" | "salario_minimo";
@@ -22,7 +25,8 @@ export type Rubrica = {
   parametro: ChaveParametro | null; pct_campo: CampoPct | null;
 };
 export type DadosPessoa = { salario: number; insalubridade_pct: number; adicional_noturno_pct: number };
-export type Parametros = Record<ChaveParametro, number>;
+/** dias_do_mes: só para o DSR das horas extras (vem de parametrosVigentes). */
+export type Parametros = Record<ChaveParametro, number> & { dias_do_mes?: number };
 export type Vigencia = { chave: ChaveParametro; valor: number; vigente_desde: string };
 
 export type LinhaEntrada = { rubrica: Rubrica; referencia: number; valor?: number | null };
@@ -35,7 +39,7 @@ export function parametrosVigentes(vigencias: readonly Vigencia[], competencia: 
   const comp = inicioDoMes(competencia);
   const vigente = (chave: ChaveParametro) =>
     [...vigencias].filter((v) => v.chave === chave && v.vigente_desde <= comp).sort((a, b) => b.vigente_desde.localeCompare(a.vigente_desde))[0]?.valor ?? 0;
-  return { assiduidade_mensal: vigente("assiduidade_mensal"), salario_minimo: vigente("salario_minimo") };
+  return { assiduidade_mensal: vigente("assiduidade_mensal"), salario_minimo: vigente("salario_minimo"), dias_do_mes: Number(fimDoMes(comp).slice(8)) };
 }
 
 /** Descrição impressa: a insalubridade e o noturno levam o percentual da pessoa. */
@@ -57,7 +61,30 @@ export function valorDaLinha(l: LinhaEntrada, p: DadosPessoa, par: Parametros): 
     case "pct_base_dias": return centavos(((pct * base) / 30) * ref);
     case "fracao_salario": return centavos(p.salario * ref);
     case "valor": return centavos(Math.abs(l.valor ?? 0));
+    case "horas_50": return centavos((p.salario / 220) * 1.5 * ref);
+    case "horas_100": return centavos((p.salario / 220) * 2 * ref);
+    case "dsr_horas_extras": return 0;   // depende das outras linhas: calculado em calcularRecibo
   }
+}
+
+const EH_HORA_EXTRA = (f: Forma) => f === "horas_50" || f === "horas_100";
+
+/**
+ * DSR sobre as horas extras (decisão do Alan, 03/12/2026): total das horas extras do recibo ÷ dias úteis × repousos, com
+ * repousos = domingos + feriados do mês (a referência da linha) e dias úteis = dias do mês − repousos (sábado é dia útil).
+ */
+export function dsrDasHorasExtras(heCentavos: number, repousos: number, diasDoMes: number): number {
+  const uteis = diasDoMes - repousos;
+  if (!(repousos > 0) || !(uteis > 0)) return 0;
+  return Math.round((heCentavos / uteis) * repousos);
+}
+
+/** Domingos do mês: referência padrão do DSR (o RH soma os feriados). */
+export function domingosDoMes(competencia: string): number {
+  const ini = inicioDoMes(competencia);
+  const dias = Number(fimDoMes(ini).slice(8));
+  const primeiro = new Date(`${ini}T00:00:00Z`).getUTCDay();
+  return Array.from({ length: dias }, (_, i) => (primeiro + i) % 7).filter((d) => d === 0).length;
 }
 
 export function calcularRecibo(linhas: readonly LinhaEntrada[], p: DadosPessoa, par: Parametros): { linhas: LinhaCalculada[]; proventos: number; descontos: number; liquido: number } {
@@ -65,6 +92,8 @@ export function calcularRecibo(linhas: readonly LinhaEntrada[], p: DadosPessoa, 
     rubrica: l.rubrica.codigo, descricao: descricaoDaLinha(l.rubrica, p), natureza: l.rubrica.natureza, referencia: l.referencia,
     centavos: valorDaLinha(l, p, par),
   }));
+  const he = calc.filter((_, i) => EH_HORA_EXTRA(linhas[i].rubrica.forma)).reduce((s, l) => s + l.centavos, 0);
+  linhas.forEach((l, i) => { if (l.rubrica.forma === "dsr_horas_extras") calc[i].centavos = dsrDasHorasExtras(he, l.referencia, par.dias_do_mes ?? 0); });
   const proventos = calc.filter((l) => l.natureza === "provento").reduce((s, l) => s + l.centavos, 0);
   const descontos = calc.filter((l) => l.natureza === "desconto").reduce((s, l) => s + l.centavos, 0);
   return { linhas: calc, proventos, descontos, liquido: proventos - descontos };

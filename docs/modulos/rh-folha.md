@@ -354,6 +354,11 @@ Antes, o RH fazia os recibos à mão em .xls (pasta `AVULSO`); foram analisados 
 - **Adicional noturno** = % da pessoa × salário ÷ 30 × dias.
 - **Fração do salário** = salário × ref (1/3 férias; bonificação 5%).
 - **Valor** = digitado.
+- **Hora extra** (decisão de 03/12/2026, migration 0535): hora = salário ÷ 220 (sem insalubridade nem noturno).
+  HE 50% = hora × 1,5 × horas; HE 100% = hora × 2 × horas. O RH digita só o total de horas.
+- **DSR s/ horas extras** = total das horas extras do recibo ÷ dias úteis × repousos. A referência da linha é o nº de repousos
+  (domingos + feriados do mês); dias úteis = dias do mês − repousos (sábado conta como útil). Ao escolher hora extra, a linha do
+  DSR entra sozinha com os domingos do mês; o RH soma os feriados (não há cadastro de feriados).
 - Assiduidade e salário mínimo ficam nos **Parâmetros**, com vigência: cada recibo usa o valor do mês dele.
 - O percentual de insalubridade (0/10/20/40) e o de adicional noturno ficam no cadastro da pessoa, junto com salário e função.
   O assistente oferece gravá-los.
