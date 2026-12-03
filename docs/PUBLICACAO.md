@@ -83,6 +83,7 @@ de cada função). Recuperar: corrigir a causa e rodar `executar` de novo com o 
 | 30/11/2026 | 6318578 (PR #42 folha: trocar a forma de quem já tem título trocando o portador no Consistem; migration 0534 aplicada+registrada antes) | neo-admin-c6318578879f4-202611301825 | rh-fp-trocar-portador | Alan (Claude) |
 | 01/12/2026 | 51478ec (PR #44 AKF: Central de Comunicações — antecipação, prorrogação, recebimentos e repasses; migrations 0190–0192 aplicadas+registradas antes) | neo-admin-c51478ec392f2-202612011807 | akf-rascunho-gmail | Alan (Claude) |
 | 03/12/2026 | 732821d (PR #46 Fiscal > Central de Inteligência Tributária: parâmetros DIFAL e conferência dos bytes dos documentos; migration 0208 aplicada+registrada antes) | neo-admin-c732821de2be5-202612032048 | fis-trib-documento-conferir (v1, verify_jwt true) | Alan (Claude) |
+| 03/12/2026 | a17a134 (PR #48/#49 folha: hora extra 50%, 100% e DSR automático nos recibos avulsos; migration 0535 aplicada+registrada antes) | neo-admin-ca17a1348eedb-202612032206 | — | Alan (Claude) |
 
 ## 5. Virada (quando tudo acima estiver pronto)
 1. Combinar um horário sem uso. Avisar que as alterações feitas no sistema antigo depois do passo 2 não serão copiadas.
