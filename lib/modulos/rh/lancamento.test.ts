@@ -46,6 +46,10 @@ describe("parâmetros dos títulos do RH no Consistem", () => {
     expect(complemento("vt", "2026-11-01")).toBe("VALE TRANSPORTE - 11/2026");
     expect(complemento("decimo_2", "2026-12-01")).toBe("13º SALÁRIO 2ª PARCELA - 12/2026");
     expect(documento("vt", "2027-01-01")).toBe("VT0127");
+    // Avulso: "AM" na folha mensal e "AV" na do 13º do mesmo mês (o Consistem recusa documento repetido no fornecedor).
+    expect(documento("avulso", "2026-11-01", "mensal")).toBe("AM1126");
+    expect(documento("avulso", "2026-11-01", "decimo_1")).toBe("AV1126");
+    expect(documento("salario", "2026-11-01", "mensal")).toBe("SA1126");
   });
 
   it("centro de custo (conta que exige no Consistem): o título inteiro vai num item da lista; inválido recusa o tipo", () => {

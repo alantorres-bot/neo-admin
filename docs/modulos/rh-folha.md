@@ -217,7 +217,9 @@ O que a amostra de setembro mostrou (é por isso que existem as conferências da
       - Na folha do 13º, o tipo é o da folha (0529). Nas folhas mensais antigas, o 13º de **dezembro** era a 2ª parcela e, nos
         outros meses, a 1ª.
       - Fornecedor = Nº; valor = o do tipo; vencimento = 5º dia útil de M+1; documento = sigla + MMAA (SA, FE, D1, D2, AV; o VT
-        continua VT).
+        continua VT). Avulso da folha **mensal** = **AM** (04/12/2026): a folha do 13º do mesmo mês também tem avulso (AV) e o
+        Consistem recusa documento repetido no mesmo fornecedor (em 11/2026, AV1126 do 13º barrou o avulso da mensal; até 10/2026
+        o avulso da mensal saiu como AV).
       - Complemento: `<TIPO> - MM/AAAA`, ex.: `SALÁRIO - 10/2026`, `13º SALÁRIO 1ª PARCELA - 10/2026`.
     - **Códigos** nos Parâmetros (`configuracoes` `rh.lancamento`), os **mesmos para a folha e o VT**:
       - **por tipo** (vale transporte, salário, férias, 13º 1ª, 13º 2ª, avulso): histórico, grupo e conta de fluxo, contas
