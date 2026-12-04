@@ -166,7 +166,7 @@ export async function lancarNoConsistem(id: string, esperado: { quantidade: numb
     const i = item.get(t.item_id)!;
     const codigos = codigosDoTitulo(parametros.parametros, t.tipo, i.empregador, i.forma_pagamento);
     if (!codigos) return { ok: false, erro: `Faltam nos Parâmetros os códigos de ${ROTULO_TIPO[t.tipo]} ou o portador de ${i.empregador} (${i.forma_pagamento === "fopag" ? "FOPAG" : "PIX"}).` };
-    titulos.push({ item_id: t.item_id, tipo: t.tipo, payload: montarTitulo({ tipo: t.tipo, codFornecedor: i.cod_fornecedor, valor: t.valor, competencia: mes.competencia, dataPagamento: mes.data_pagamento, hoje, codigos }) });
+    titulos.push({ item_id: t.item_id, tipo: t.tipo, payload: montarTitulo({ tipo: t.tipo, codFornecedor: i.cod_fornecedor, valor: t.valor, competencia: mes.competencia, dataPagamento: mes.data_pagamento, hoje, codigos, folha: mes.tipo }) });
   }
   const { data: lote, error } = await supabase.rpc("rh_fp_reservar_lancamentos", { p_competencia: id, p_titulos: titulos });
   if (error) return { ok: false, erro: mensagemDeErro(error) };

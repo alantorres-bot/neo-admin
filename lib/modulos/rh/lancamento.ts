@@ -91,15 +91,19 @@ export function codigosDoTitulo(p: ParametrosLancamento, tipo: TipoTitulo, empre
 
 /** "SALÁRIO - 10/2026" (competência do mês). */
 export const complemento = (tipo: TipoTitulo, competencia: string) => `${ROTULO_TIPO[tipo]} - ${competencia.slice(5, 7)}/${competencia.slice(0, 4)}`;
-/** Sigla + MMAA, ex.: "SA1026" (o VT continua "VT1126"). */
-export const documento = (tipo: TipoTitulo, competencia: string) => `${SIGLA[tipo]}${competencia.slice(5, 7)}${competencia.slice(2, 4)}`;
+/**
+ * Sigla + MMAA, ex.: "SA1026" (o VT continua "VT1126"). O avulso da folha MENSAL é "AM" (decisão do Alan, 04/12/2026): a folha do
+ * 13º do mesmo mês também tem avulso ("AV") e o Consistem recusa documento repetido no mesmo fornecedor.
+ */
+export const documento = (tipo: TipoTitulo, competencia: string, folha?: string) =>
+  `${tipo === "avulso" && folha === "mensal" ? "AM" : SIGLA[tipo]}${competencia.slice(5, 7)}${competencia.slice(2, 4)}`;
 
 /** Fornecedor = Nº do funcionário; vencimento = dia do pagamento; emissão/entrada = dia do lançamento. */
-export function montarTitulo(e: { tipo: TipoTitulo; codFornecedor: string; valor: number; competencia: string; dataPagamento: string; hoje: string; codigos: CodigosLancamento }): NovoLancamentoContaPagar {
+export function montarTitulo(e: { tipo: TipoTitulo; codFornecedor: string; valor: number; competencia: string; dataPagamento: string; hoje: string; codigos: CodigosLancamento; folha?: string }): NovoLancamentoContaPagar {
   const c = e.codigos;
   const valor = Math.round(e.valor * 100) / 100;
   return {
-    codFornecedor: Number(e.codFornecedor), categoriaDoc: c.categoriaDoc, codDocumento: documento(e.tipo, e.competencia), codPortador: c.codPortador,
+    codFornecedor: Number(e.codFornecedor), categoriaDoc: c.categoriaDoc, codDocumento: documento(e.tipo, e.competencia, e.folha), codPortador: c.codPortador,
     dataEmissao: e.hoje, dataEntrada: e.hoje, dataVencimento: e.dataPagamento, valorDocumento: valor,
     codHistorico: c.codHistorico, complementoHistorico: complemento(e.tipo, e.competencia),
     grupoContaFluxoCaixa: c.grupoContaFluxoCaixa, contaFluxoCaixa: c.contaFluxoCaixa,
