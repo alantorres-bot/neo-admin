@@ -170,6 +170,40 @@ describe("0190/0191: ciclo da operação", () => {
 
 const cancelar = (id: string) => como(db, finOperador, () => q(`select akf_cancelar_solicitacao($1::uuid, 'Lançada por engano.')`, [id]));
 
+describe("0193: akf_criar_baixa_boleto", () => {
+  const baixar = (usuario: string, itens: { titulo_id: string; parte_id?: string }[], obs: string | null = null, chave: string | null = null) =>
+    como(db, usuario, () => q(`select akf_criar_baixa_boleto($1::jsonb, $2, $3::uuid) as r`, [JSON.stringify(itens), obs, chave])).then((r) => r.rows[0].r);
+
+  it("só título vencido que está na AKF; operador; uma unidade; não repete em baixa aberta; não mexe no título", async () => {
+    const vencido = await titulo({ dias: -30, valor: 2100 });
+    await expect(baixar(finConsulta, [{ titulo_id: vencido }])).rejects.toThrow(/Somente operador/);
+    await expect(baixar(finOperador, [{ titulo_id: await titulo({ dias: 5 }) }])).rejects.toThrow(/ainda não venceu/);
+    await expect(baixar(finOperador, [{ titulo_id: await titulo({ dias: -30, naAkf: false }) }])).rejects.toThrow(/não está na carteira da AKF/);
+    await expect(baixar(finOperador, [{ titulo_id: vencido }, { titulo_id: await titulo({ dias: -10, contagem: true }) }])).rejects.toThrow(/Uma solicitação por unidade/);
+
+    const chave = "33333333-3333-4333-8333-333333333333";
+    const r = await baixar(finOperador, [{ titulo_id: vencido }], "cliente sem retorno", chave);
+    expect(await baixar(finOperador, [{ titulo_id: vencido }], "cliente sem retorno", chave)).toMatchObject({ id: r.id, repetida: true });
+    expect((await q(`select tipo, status, unidade, observacao from akf_operacoes where id = $1`, [r.id])).rows[0]).toEqual({ tipo: "boleto", status: "rascunho", unidade: "matriz", observacao: "cliente sem retorno" });
+    expect((await q(`select valor_solicitado::float as v, parcial, vencimento::text from akf_operacao_titulos where operacao_id = $1`, [r.id])).rows[0]).toEqual({ v: 2100, parcial: false, vencimento: await mais(-30) });
+    expect((await q(`select estagio, cedido, cod_portador from rec_titulos where id = $1`, [vencido])).rows[0]).toEqual({ estagio: "boleto_enviado", cedido: true, cod_portador: "998" });
+    expect((await q(`select count(*)::int as n from interacoes where referencia_id = $1 and tipo = 'akf_baixa_boleto'`, [vencido])).rows[0].n).toBe(1);
+    await expect(baixar(finOperador, [{ titulo_id: vencido }])).rejects.toThrow(/já está em outra baixa de boleto em aberto/);
+    // prorrogação aberta do mesmo título não impede a baixa (tipos diferentes), e o ciclo comum vale: conclui à mão
+    await rascunho(r.id);
+    await como(db, finOperador, () => q(`select akf_marcar_enviada($1::uuid)`, [r.id]));
+    await como(db, finOperador, () => q(`select akf_concluir_operacao($1::uuid, 'AKF enviou o comprovante de baixa.')`, [r.id]));
+    expect(await status(r.id)).toBe("concluida");
+  });
+
+  it("parte antecipada vencida: vale a parte, com o valor e o vencimento dela", async () => {
+    const t = await titulo({ naAkf: false, valor: 3000, dias: -40 });
+    const parte = (await q(`insert into akf_desdobramentos (titulo_id, valor, vencimento) values ($1, 1200, (now() at time zone 'America/Cuiaba')::date - 5) returning id`, [t])).rows[0].id;
+    const r = await baixar(finOperador, [{ titulo_id: t, parte_id: parte }]);
+    expect((await q(`select valor_solicitado::float as v, parcial, vencimento::text from akf_operacao_titulos where operacao_id = $1`, [r.id])).rows[0]).toEqual({ v: 1200, parcial: true, vencimento: await mais(-5) });
+  });
+});
+
 describe("0192: recebimentos e repasse", () => {
   let conta: string;
   const receber = (usuario: string, t: string, valor: number, opcoes: { parte?: string; dias?: number; obs?: string } = {}) =>

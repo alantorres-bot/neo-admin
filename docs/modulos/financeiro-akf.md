@@ -142,3 +142,21 @@ concluir, registrar transferência, cancelar), `/prorrogar`, `/recebimentos`. `/
 
 **Testes:** `tests/db/akf-comunicacoes.test.ts` (núcleo, prorrogação, recebimentos e repasse) e `comunicacao.test.ts`.
 Faltam: teste Playwright do fluxo e conferência ao vivo de um rascunho de cada tipo (com autorização).
+
+## 15. Baixa de boleto para cartório (09/12/2026, branch `financeiro/akf-baixa-boleto`, ainda não publicado)
+Pedido do usuário: quando o cliente não paga, a Neo pede à AKF a **baixa do boleto** e só depois envia o título a cartório, para o
+boleto não ser pago depois do envio. É o tipo `boleto` que a 0190 já previa (rótulo na tela: "Baixa de boleto").
+
+- **Tela:** `/financeiro/akf/baixar-boleto` (operador; botão "Solicitar baixa de boleto" na tela AKF e na Central). Lista só títulos
+  **vencidos** que estão na AKF (inteiros ou parte antecipada), com atraso em dias; marcar → "Montar baixa de boleto" (observação
+  opcional, vai no e-mail) → página da operação em `/comunicacoes/[id]` → rascunho no Gmail. Uma unidade por solicitação.
+- **Banco (0193):** `akf_criar_baixa_boleto(itens, observação, chave)`: operador; título na AKF (cedido/998) ou parte ativa, em aberto
+  e vencido; um título/parte não fica em duas baixas abertas; idempotente pela chave; interação `akf_baixa_boleto` no título.
+  Não altera `rec_titulos`, as partes nem o Consistem. Ciclo comum da 0190; conclusão **à mão** com justificativa (ex.: comprovante de
+  baixa devolvido pela AKF, que pode ser anexado à operação). Atividade `fin.akf.rascunho_boleto`.
+- **E-mail** (`montarEmailBaixaBoleto`): assunto `Baixa de boleto NF n - Cliente` ou `BAIXA DE BOLETOS - dd/mm/aaaa`; "Favor baixar
+  o boleto do título abaixo (Matriz), que não foi pago pelo cliente e será encaminhado a cartório:", tabela Documento · Cliente ·
+  CNPJ · Vencimento · Valor, OBS, "Por gentileza, confirmem a baixa." e "Atenciosamente,".
+- **Fora do escopo (a decidir):** o envio a cartório em si não é registrado aqui; nada trava o envio antes de a AKF confirmar; a
+  baixa não tira o título da AKF (recompra/retirada seguem como hoje).
+- **Publicar:** migration 0193 (aplicar + registrar), Edge `akf-rascunho-gmail` (usa `_shared/akf-email.ts`, colunas do tipo novo) e app.

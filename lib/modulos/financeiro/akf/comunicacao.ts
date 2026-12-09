@@ -15,7 +15,7 @@ export const ROTULO_TIPO: Record<TipoOperacao, string> = {
   prorrogacao: "Prorrogação",
   repasse: "Repasse",
   relatorio_mensal: "Relatório mensal",
-  boleto: "Boleto",
+  boleto: "Baixa de boleto",
   outra: "Outra",
 };
 
@@ -96,6 +96,44 @@ export function montarEmailProrrogacao(d: DadosEmailProrrogacao): { assunto: str
   if (obs.length > 0) linhas.push("", ...numerarObs(obs));
   linhas.push("", "Por gentileza, confirmem a prorrogação e informem os eventuais encargos.", "", "Atenciosamente,");
   const assunto = um ? `Prorrogação NF ${d.itens[0].documento} - ${nomeCurto(d.itens[0].cliente)}` : `PRORROGAÇÕES - ${dataBr(d.data)}`;
+  return { assunto, corpo: linhas.join("\n") };
+}
+
+// -------------------------------------------------------------------------------------------------------- baixa de boleto
+
+export type ItemBaixaBoleto = { documento: string; cliente: string; cnpj: string | null; vencimento: string; valorCentavos: number; parte: boolean };
+
+export type DadosEmailBaixaBoleto = {
+  itens: readonly ItemBaixaBoleto[];
+  data: string;
+  hora: number;
+  tratamento: string;
+  unidade: Unidade;
+  observacao?: string | null;
+};
+
+export function linhaBaixaBoleto(i: ItemBaixaBoleto): string {
+  return `NF ${i.documento} | ${i.cliente} | CNPJ ${cnpjFormatado(i.cnpj)} | Venc. ${dataBr(i.vencimento)} | R$ ${formatarReais(i.valorCentavos)}`;
+}
+
+/** Título vencido e não pago: pede a baixa do boleto na AKF antes do envio a cartório (0193). */
+export function montarEmailBaixaBoleto(d: DadosEmailBaixaBoleto): { assunto: string; corpo: string } {
+  const total = d.itens.reduce((s, i) => s + i.valorCentavos, 0);
+  const um = d.itens.length === 1;
+  const linhas = [
+    ...cabecalho(d.tratamento, d.hora),
+    um
+      ? `Favor baixar o boleto do título abaixo (${ROTULO_UNIDADE[d.unidade]}), que não foi pago pelo cliente e será encaminhado a cartório:`
+      : `Favor baixar os boletos dos títulos abaixo (${ROTULO_UNIDADE[d.unidade]}), que não foram pagos pelo cliente e serão encaminhados a cartório:`,
+    "",
+  ];
+  for (const i of d.itens) linhas.push(linhaBaixaBoleto(i));
+  linhas.push(`Total: R$ ${formatarReais(total)} (${plural(d.itens.length)})`);
+  const obs = d.itens.filter((i) => i.parte).map((i) => `NF ${i.documento} - Baixar o boleto da parte antecipada (R$ ${formatarReais(i.valorCentavos)}).`);
+  if (d.observacao && d.observacao.trim() !== "") obs.push(comPonto(d.observacao));
+  if (obs.length > 0) linhas.push("", ...numerarObs(obs));
+  linhas.push("", `Por gentileza, confirmem a baixa${um ? "" : " de cada um"}.`, "", "Atenciosamente,");
+  const assunto = um ? `Baixa de boleto NF ${d.itens[0].documento} - ${nomeCurto(d.itens[0].cliente)}` : `BAIXA DE BOLETOS - ${dataBr(d.data)}`;
   return { assunto, corpo: linhas.join("\n") };
 }
 

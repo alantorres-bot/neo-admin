@@ -61,6 +61,7 @@ export default async function PaginaComunicacoes({ searchParams }: PageProps<"/f
           <div className="flex flex-wrap gap-2">
             <Button size="sm" render={<Link href={`${ROTA_AKF}/solicitar`} />}>Solicitar antecipação</Button>
             <Button size="sm" render={<Link href={`${ROTA_AKF}/prorrogar`} />}>Solicitar prorrogação</Button>
+            <Button size="sm" render={<Link href={`${ROTA_AKF}/baixar-boleto`} />}>Solicitar baixa de boleto</Button>
             <Button size="sm" render={<Link href={`${ROTA_AKF}/recebimentos`} />}>Recebimentos e repasses</Button>
           </div>
         )}

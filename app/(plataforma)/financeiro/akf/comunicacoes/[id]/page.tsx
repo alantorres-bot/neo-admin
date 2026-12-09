@@ -46,7 +46,7 @@ export default async function PaginaOperacao({ params }: PageProps<"/financeiro/
   const semDestinatario = !!previa && previa.para.length === 0;
   const aberta = ["rascunho", "solicitada", "enviada", "aprovada"].includes(op.status);
   const repasse = op.repasse;
-  const titulo = op.tipo === "antecipacao" ? "Solicitação de antecipação" : op.tipo === "prorrogacao" ? "Solicitação de prorrogação" : op.tipo === "repasse" ? "Comunicação de repasse" : ROTULO_TIPO[op.tipo];
+  const titulo = op.tipo === "antecipacao" ? "Solicitação de antecipação" : op.tipo === "prorrogacao" ? "Solicitação de prorrogação" : op.tipo === "repasse" ? "Comunicação de repasse" : op.tipo === "boleto" ? "Solicitação de baixa de boleto" : ROTULO_TIPO[op.tipo];
 
   return (
     <div className="space-y-6">
@@ -67,6 +67,7 @@ export default async function PaginaOperacao({ params }: PageProps<"/financeiro/
             {op.canceladaEm && <> · cancelada por {op.canceladaPorNome ?? "—"} em {quando(op.canceladaEm)}</>}
           </p>
           {op.motivo && <p className="mt-1 text-sm"><strong>Motivo:</strong> {op.motivo}{op.tipo === "prorrogacao" && (op.cancelarBoleto ? " · pedir novo boleto" : " · sem boleto")}</p>}
+          {op.tipo === "boleto" && op.observacao && <p className="mt-1 text-sm"><strong>Observação:</strong> {op.observacao}</p>}
           {op.respostaObs && <p className="mt-1 text-sm"><strong>Resposta da AKF:</strong> {op.respostaObs}</p>}
           {op.custasCentavos !== null && <p className="mt-1 text-sm"><strong>Custas informadas pela AKF:</strong> {formatarMoeda(op.custasCentavos)}</p>}
           {op.conclusaoObs && <p className="mt-1 text-sm"><strong>Conclusão:</strong> {op.conclusaoObs}</p>}
@@ -94,7 +95,7 @@ export default async function PaginaOperacao({ params }: PageProps<"/financeiro/
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Card size="sm">
-          <CardHeader><CardDescription>{op.tipo === "repasse" ? "Total recebido" : op.tipo === "prorrogacao" ? "Total prorrogado" : "Total solicitado"}</CardDescription><CardTitle className="text-xl tabular-nums">{formatarMoeda(op.totalCentavos)}</CardTitle></CardHeader>
+          <CardHeader><CardDescription>{op.tipo === "repasse" ? "Total recebido" : op.tipo === "prorrogacao" ? "Total prorrogado" : op.tipo === "boleto" ? "Total a baixar" : "Total solicitado"}</CardDescription><CardTitle className="text-xl tabular-nums">{formatarMoeda(op.totalCentavos)}</CardTitle></CardHeader>
           <CardContent className="text-xs text-muted-foreground">{op.itens.length} {op.itens.length === 1 ? "título" : "títulos"}</CardContent>
         </Card>
         {repasse ? (
@@ -114,7 +115,7 @@ export default async function PaginaOperacao({ params }: PageProps<"/financeiro/
           <>
             <Card size="sm">
               <CardHeader><CardDescription>Parciais / partes</CardDescription><CardTitle className="text-xl tabular-nums">{op.itens.filter((i) => i.parcial).length}</CardTitle></CardHeader>
-              <CardContent className="text-xs text-muted-foreground">{op.tipo === "prorrogacao" ? "parte antecipada em vez do título inteiro" : "valor menor que o que resta com a Neo"}</CardContent>
+              <CardContent className="text-xs text-muted-foreground">{op.tipo !== "antecipacao" ? "parte antecipada em vez do título inteiro" : "valor menor que o que resta com a Neo"}</CardContent>
             </Card>
             <Card size="sm">
               <CardHeader><CardDescription>Sem boleto de factoring</CardDescription><CardTitle className="text-xl tabular-nums">{op.itens.filter((i) => i.semBoleto).length}</CardTitle></CardHeader>
