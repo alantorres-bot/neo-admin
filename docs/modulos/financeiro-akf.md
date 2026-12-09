@@ -143,7 +143,7 @@ concluir, registrar transferência, cancelar), `/prorrogar`, `/recebimentos`. `/
 **Testes:** `tests/db/akf-comunicacoes.test.ts` (núcleo, prorrogação, recebimentos e repasse) e `comunicacao.test.ts`.
 Faltam: teste Playwright do fluxo e conferência ao vivo de um rascunho de cada tipo (com autorização).
 
-## 15. Baixa de boleto para cartório (09/12/2026, branch `financeiro/akf-baixa-boleto`, ainda não publicado)
+## 15. Baixa de boleto para cartório (publicado em 09/12/2026: PR #51, 0193, Edge e app 0c76d45)
 Pedido do usuário: quando o cliente não paga, a Neo pede à AKF a **baixa do boleto** e só depois envia o título a cartório, para o
 boleto não ser pago depois do envio. É o tipo `boleto` que a 0190 já previa (rótulo na tela: "Baixa de boleto").
 
