@@ -1,10 +1,11 @@
 // Leituras da Central de Comunicações da AKF (0190–0192). Só leitura, com o cliente do usuário (a RLS vale).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  ehTipoOperacao, montarEmailProrrogacao, montarEmailRepasse, type StatusOperacao, type TipoOperacao, type Unidade,
+  ehTipoOperacao, montarEmailBaixaBoleto, montarEmailProrrogacao, montarEmailRepasse, type StatusOperacao, type TipoOperacao, type Unidade,
 } from "@/lib/modulos/financeiro/akf/comunicacao";
 import { ehStatusSolicitacao, montarEmailSolicitacao, tratamentoDe, type ItemEmail } from "@/lib/modulos/financeiro/akf/solicitacao";
 import { emCentavos } from "@/lib/modulos/financeiro/recebiveis/carteira";
+import { PORTADOR_AKF } from "@/supabase/functions/_shared/akf";
 import { horaEmCuiaba, lerDestinatariosAkf, lerParametrosAkf, type DestinatarioAkf } from "../solicitacoes/dados";
 
 const texto = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v : null);
@@ -185,6 +186,11 @@ export async function montarEmailDaOperacao(supabase: SupabaseClient, op: Operac
         valorCentavos: i.valorSolicitadoCentavos, parte: !!i.parteId, justificativa: i.justificativa,
       })),
     });
+  } else if (op.tipo === "boleto") {
+    email = montarEmailBaixaBoleto({
+      data: op.data, hora, tratamento, unidade, observacao: op.observacao,
+      itens: op.itens.map((i) => ({ documento: i.documento, cliente: i.cliente, cnpj: cnpjDe(i), vencimento: i.vencimento, valorCentavos: i.valorSolicitadoCentavos, parte: !!i.parteId })),
+    });
   } else if (op.tipo === "repasse" && op.repasse) {
     email = montarEmailRepasse({
       data: op.repasse.dataPrevista, hora, tratamento, unidade, valorRepasseCentavos: op.repasse.valorPrevistoCentavos, conta: op.repasse.conta,
@@ -200,3 +206,64 @@ export async function montarEmailDaOperacao(supabase: SupabaseClient, op: Operac
   return { ...email, para: destinatarios, cc: parametros.copia, contraparteNome };
 }
 
+// ------------------------------------------------------------------------------- títulos na AKF (prorrogação, baixa de boleto)
+
+export type TituloNaAkf = {
+  /** tituloId|parteId: uma linha por título inteiro ou parte antecipada. */
+  chave: string;
+  tituloId: string;
+  parteId: string | null;
+  documento: string;
+  cliente: string;
+  clienteId: string;
+  unidade: Unidade;
+  vencimento: string;
+  valorCentavos: number;
+  /** Já numa operação aberta do mesmo tipo. */
+  aberta: { id: string; numero: number } | null;
+};
+
+const doc = (t: { documento: string; parcela: string }) => `${t.documento}${t.parcela !== "1" ? `/${t.parcela}` : ""}`;
+
+/**
+ * Títulos inteiros na AKF (cedido ou 998) em aberto e partes antecipadas ativas de títulos que não estão inteiros na AKF.
+ * `aberta` = já numa operação aberta do `tipo` pedido (prorrogação, baixa de boleto…).
+ */
+export async function lerTitulosNaAkf(supabase: SupabaseClient, unidade: Unidade | null, tipo: TipoOperacao): Promise<TituloNaAkf[]> {
+  let inteiros = supabase.from("rec_vw_titulos").select("id, contraparte_id, documento, parcela, vencimento, valor, unidade")
+    .neq("faixa", "encerrado").or(`cedido.eq.true,cod_portador.eq.${PORTADOR_AKF}`).order("vencimento").order("documento").limit(1000);
+  if (unidade) inteiros = inteiros.eq("unidade", unidade);
+  const [{ data: ts, error }, { data: partes, error: erroPartes }] = await Promise.all([
+    inteiros,
+    supabase.from("akf_desdobramentos").select("id, titulo_id, valor, vencimento").eq("status", "ativo").limit(1000),
+  ]);
+  if (error || erroPartes) throw new Error(`Falha ao ler os títulos na AKF: ${(error ?? erroPartes)?.message}`);
+  const idsInteiros = new Set((ts ?? []).map((t) => t.id as string));
+  const idsPartes = [...new Set((partes ?? []).map((p) => p.titulo_id as string).filter((id) => !idsInteiros.has(id)))];
+  let dosPartes = idsPartes.length
+    ? supabase.from("rec_vw_titulos").select("id, contraparte_id, documento, parcela, vencimento, valor, unidade").neq("faixa", "encerrado").in("id", idsPartes.slice(0, 500))
+    : null;
+  if (dosPartes && unidade) dosPartes = dosPartes.eq("unidade", unidade);
+  const { data: tp } = dosPartes ? await dosPartes : { data: [] };
+  const titulosDasPartes = new Map((tp ?? []).map((t) => [t.id as string, t]));
+
+  const idsTodos = [...idsInteiros, ...titulosDasPartes.keys()];
+  const clientes = [...new Set([...(ts ?? []), ...(tp ?? [])].map((t) => t.contraparte_id as string))];
+  const [{ data: cs }, { data: abertas }] = await Promise.all([
+    clientes.length ? supabase.from("contrapartes").select("id, nome").in("id", clientes.slice(0, 500)) : Promise.resolve({ data: [] }),
+    idsTodos.length ? supabase.from("akf_vw_titulos_em_operacao").select("titulo_id, parte_id, operacao_id, numero").eq("tipo", tipo).in("titulo_id", idsTodos.slice(0, 500)) : Promise.resolve({ data: [] }),
+  ]);
+  const nome = new Map((cs ?? []).map((c) => [c.id as string, c.nome as string]));
+  const aberta = new Map((abertas ?? []).map((a) => [`${a.titulo_id}|${a.parte_id ?? ""}`, { id: a.operacao_id as string, numero: Number(a.numero) }]));
+  const linha = (t: Record<string, unknown>, parte: Record<string, unknown> | null): TituloNaAkf => ({
+    chave: `${t.id}|${parte?.id ?? ""}`, tituloId: t.id as string, parteId: (parte?.id as string | undefined) ?? null,
+    documento: doc(t as { documento: string; parcela: string }), cliente: nome.get(t.contraparte_id as string) ?? "—", clienteId: t.contraparte_id as string,
+    unidade: t.unidade === "contagem" ? "contagem" : "matriz", vencimento: (parte?.vencimento ?? t.vencimento) as string,
+    valorCentavos: emCentavos((parte?.valor ?? t.valor) as number | string), aberta: aberta.get(`${t.id}|${parte?.id ?? ""}`) ?? null,
+  });
+  const lista = [
+    ...(ts ?? []).map((t) => linha(t, null)),
+    ...(partes ?? []).filter((p) => titulosDasPartes.has(p.titulo_id as string)).map((p) => linha(titulosDasPartes.get(p.titulo_id as string)!, p)),
+  ];
+  return lista.sort((a, b) => a.vencimento.localeCompare(b.vencimento) || a.documento.localeCompare(b.documento));
+}

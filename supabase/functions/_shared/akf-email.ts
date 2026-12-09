@@ -5,7 +5,11 @@
 const escapar = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Colunas da tabela por tipo. `rotulo` é o prefixo que a linha em texto traz e a tabela tira ("Venc. 20/10/2026" → "20/10/2026"). */
-export const COLUNAS_AKF: Record<"antecipacao" | "prorrogacao" | "repasse", readonly { titulo: string; rotulo: string }[]> = {
+export const COLUNAS_AKF: Record<"antecipacao" | "prorrogacao" | "repasse" | "boleto", readonly { titulo: string; rotulo: string }[]> = {
+  boleto: [
+    { titulo: "Documento", rotulo: "NF " }, { titulo: "Cliente", rotulo: "" }, { titulo: "CNPJ", rotulo: "CNPJ " }, { titulo: "Vencimento", rotulo: "Venc. " },
+    { titulo: "Valor", rotulo: "" },
+  ],
   antecipacao: [
     { titulo: "Documento", rotulo: "NF " }, { titulo: "Cliente", rotulo: "" }, { titulo: "Vencimento", rotulo: "Venc. " }, { titulo: "Valor", rotulo: "" },
   ],

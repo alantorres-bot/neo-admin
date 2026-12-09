@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { corpoParaHtml, corpoSolicitacaoParaHtml } from "../../../../supabase/functions/_shared/akf-email";
-import { cnpjFormatado, diasProrrogados, diferencaRepasse, montarEmailProrrogacao, montarEmailRepasse, type ItemRepasse } from "./comunicacao";
+import { cnpjFormatado, diasProrrogados, diferencaRepasse, montarEmailBaixaBoleto, montarEmailProrrogacao, montarEmailRepasse, type ItemRepasse } from "./comunicacao";
 
 describe("cnpjFormatado e diasProrrogados", () => {
   it("formata CNPJ/CPF e conta os dias", () => {
@@ -87,5 +87,33 @@ describe("corpoParaHtml continua igual para a antecipação", () => {
     const corpo = "x\n\nNF 1 | CLI | Venc. 20/10/2026 | R$ 1,00\nTotal: R$ 1,00 (1 título)\n\nAtenciosamente,";
     expect(corpoSolicitacaoParaHtml(corpo)).toContain('colspan="3"');
     expect(corpoParaHtml(corpo, "prorrogacao")).not.toContain("<table");
+  });
+});
+
+describe("montarEmailBaixaBoleto (título não pago que vai a cartório)", () => {
+  const base = { data: "2026-12-09", hora: 15, tratamento: "André/Kayza", unidade: "matriz" as const };
+  const item = { documento: "Z00018E", cliente: "CONSTRUTORA MASSARANDUBA LTDA", cnpj: "12345678000199", vencimento: "2026-10-06", valorCentavos: 21_000_000, parte: false };
+  it("um título: pede a baixa, diz que vai a cartório, pede confirmação; vira tabela de 5 colunas no HTML", () => {
+    const e = montarEmailBaixaBoleto({ ...base, itens: [item] });
+    expect(e.assunto).toBe("Baixa de boleto NF Z00018E - CONSTRUTORA");
+    expect(e.corpo).toBe([
+      "André/Kayza,", "", "Boa tarde!", "",
+      "Favor baixar o boleto do título abaixo (Matriz), que não foi pago pelo cliente e será encaminhado a cartório:", "",
+      "NF Z00018E | CONSTRUTORA MASSARANDUBA LTDA | CNPJ 12.345.678/0001-99 | Venc. 06/10/2026 | R$ 210.000,00",
+      "Total: R$ 210.000,00 (1 título)", "",
+      "Por gentileza, confirmem a baixa.", "", "Atenciosamente,",
+    ].join("\n"));
+    const html = corpoParaHtml(e.corpo, "boleto");
+    expect(html).toContain("<th");
+    expect(html).toContain('colspan="4"');
+    expect(html).toContain(">12.345.678/0001-99<");
+  });
+  it("vários títulos: assunto com a data, OBS da parte antecipada e observação geral", () => {
+    const e = montarEmailBaixaBoleto({ ...base, unidade: "contagem", observacao: "cliente sem retorno desde outubro", itens: [item, { ...item, documento: "4100", valorCentavos: 5_000, parte: true }] });
+    expect(e.assunto).toBe("BAIXA DE BOLETOS - 09/12/2026");
+    expect(e.corpo).toContain("Favor baixar os boletos dos títulos abaixo (Filial Contagem), que não foram pagos pelo cliente e serão encaminhados a cartório:");
+    expect(e.corpo).toContain("OBS 01 - NF 4100 - Baixar o boleto da parte antecipada (R$ 50,00).");
+    expect(e.corpo).toContain("OBS 02 - cliente sem retorno desde outubro.");
+    expect(e.corpo.endsWith("Por gentileza, confirmem a baixa de cada um.\n\nAtenciosamente,")).toBe(true);
   });
 });

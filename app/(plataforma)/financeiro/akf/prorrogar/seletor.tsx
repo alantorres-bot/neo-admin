@@ -10,25 +10,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useLinhasVisiveis } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { diasProrrogados, ROTULO_UNIDADE, type Unidade } from "@/lib/modulos/financeiro/akf/comunicacao";
+import { diasProrrogados, ROTULO_UNIDADE } from "@/lib/modulos/financeiro/akf/comunicacao";
 import { ROTA_AKF } from "@/lib/modulos/financeiro/akf/solicitacao";
 import { formatarData, formatarMoeda } from "@/lib/modulos/financeiro/recebiveis/formatos";
 import { criarProrrogacao } from "../comunicacoes/acoes";
-
-export type TituloNaAkf = {
-  /** tituloId|parteId: uma linha por título inteiro ou parte antecipada. */
-  chave: string;
-  tituloId: string;
-  parteId: string | null;
-  documento: string;
-  cliente: string;
-  clienteId: string;
-  unidade: Unidade;
-  vencimento: string;
-  valorCentavos: number;
-  /** Já numa prorrogação aberta. */
-  aberta: { id: string; numero: number } | null;
-};
+import type { TituloNaAkf } from "../comunicacoes/dados";
 
 type Marcacao = { vencimentoNovo: string; justificativa: string };
 

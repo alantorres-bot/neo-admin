@@ -177,6 +177,30 @@ export async function criarProrrogacao(entrada: z.input<typeof esquemaProrrogaca
   return { ok: true, id: o.id, numero: o.numero, aviso: `Prorrogação nº ${o.numero} montada com ${o.itens} ${o.itens === 1 ? "título" : "títulos"}.` };
 }
 
+// -------------------------------------------------------------------------------------------------------- baixa de boleto
+
+const esquemaBaixaBoleto = z.object({
+  chave: uuid,
+  observacao: z.string().trim().max(500).default(""),
+  itens: z.array(z.object({ tituloId: uuid, parteId: uuid.nullable() })).min(1, "Marque pelo menos um título.").max(100, "No máximo 100 títulos por solicitação."),
+});
+
+/** Título vencido e não pago: pede à AKF a baixa do boleto antes do envio a cartório (função de banco `akf_criar_baixa_boleto`). */
+export async function criarBaixaBoleto(entrada: z.input<typeof esquemaBaixaBoleto>): Promise<ResultadoCriacao> {
+  const permissao = await exigirOperador();
+  if (!permissao.ok) return permissao;
+  const d = esquemaBaixaBoleto.safeParse(entrada);
+  if (!d.success) return { ok: false, erro: d.error.issues[0].message };
+  const supabase = await criarClienteServidor();
+  const { data: r, error } = await supabase.rpc("akf_criar_baixa_boleto", {
+    p_itens: d.data.itens.map((i) => ({ titulo_id: i.tituloId, parte_id: i.parteId })), p_observacao: d.data.observacao || null, p_chave: d.data.chave,
+  });
+  if (error) return { ok: false, erro: mensagemDeErro(error) };
+  const o = r as { id: string; numero: number; itens: number };
+  revalidar();
+  return { ok: true, id: o.id, numero: o.numero, aviso: `Baixa de boleto nº ${o.numero} montada com ${o.itens} ${o.itens === 1 ? "título" : "títulos"}.` };
+}
+
 // ------------------------------------------------------------------------------------------------- recebimentos e repasse
 
 export type TituloParaReceber = {
