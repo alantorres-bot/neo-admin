@@ -84,6 +84,7 @@ de cada função). Recuperar: corrigir a causa e rodar `executar` de novo com o 
 | 01/12/2026 | 51478ec (PR #44 AKF: Central de Comunicações — antecipação, prorrogação, recebimentos e repasses; migrations 0190–0192 aplicadas+registradas antes) | neo-admin-c51478ec392f2-202612011807 | akf-rascunho-gmail | Alan (Claude) |
 | 03/12/2026 | 732821d (PR #46 Fiscal > Central de Inteligência Tributária: parâmetros DIFAL e conferência dos bytes dos documentos; migration 0208 aplicada+registrada antes) | neo-admin-c732821de2be5-202612032048 | fis-trib-documento-conferir (v1, verify_jwt true) | Alan (Claude) |
 | 03/12/2026 | a17a134 (PR #48/#49 folha: hora extra 50%, 100% e DSR automático nos recibos avulsos; migration 0535 aplicada+registrada antes) | neo-admin-ca17a1348eedb-202612032206 | — | Alan (Claude) |
+| 09/12/2026 | 0c76d45 (PR #51 AKF: solicitação de baixa de boleto de título não pago que vai a cartório; migration 0193 aplicada+registrada antes) | neo-admin-c0c76d45e8e92-202612091519 | akf-rascunho-gmail | Alan (Claude) |
 
 ## 5. Virada (quando tudo acima estiver pronto)
 1. Combinar um horário sem uso. Avisar que as alterações feitas no sistema antigo depois do passo 2 não serão copiadas.
