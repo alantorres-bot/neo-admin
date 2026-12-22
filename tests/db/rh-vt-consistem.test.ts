@@ -10,8 +10,8 @@ let itens: Linha[];
 
 const q = (sql: string, p: unknown[] = []) => db.query<Linha>(sql, p);
 const rpc = (usuario: string, sql: string, p: unknown[] = []) => como(db, usuario, () => q(sql, p));
-const codigos = { codHistorico: 3, codPortador: 91, categoriaDoc: 17, grupoContaFluxoCaixa: 2, contaFluxoCaixa: 45, contaContabilDebito: 3101, contaContabilCredito: 2101 };
-const vt = { codHistorico: 3, grupoContaFluxoCaixa: 2, contaFluxoCaixa: 45, contaContabilDebito: 3101, contaContabilCredito: 2101 };
+const codigos = { codHistorico: 3, codPortador: 91, categoriaDoc: 17, grupoContaFluxoCaixa: 12, contaFluxoCaixa: 9, contaContabilDebito: 3101, contaContabilCredito: 2101 };
+const vt = { codHistorico: 3, grupoContaFluxoCaixa: 12, contaFluxoCaixa: 9, contaContabilDebito: 3101, contaContabilCredito: 2101 };
 const parametros = { categoriaDoc: 17, tipos: { vt }, portadores: [{ empregador: "oeste", forma: "pix", codPortador: 91, conta: "Conta Oeste" }] };
 const salvarParametros = (usuario: string, p: unknown, vtLigado = false) => rpc(usuario, `select rh_salvar_parametros_lancamento($1::jsonb, $2, false)`, [JSON.stringify(p), vtLigado]);
 const titulo = (i: Linha, mudar: Record<string, unknown> = {}) => ({
@@ -56,6 +56,9 @@ describe("contas a pagar no Consistem (0503)", () => {
     await rpc(rhGestor, `select rh_vt_aprovar($1)`, [comp]);
     await expect(reservar(rhOperador, [titulo(itens[0], { valorDocumento: 999 })])).rejects.toThrow(/não confere/);
     await expect(reservar(rhOperador, [titulo(itens[0], { codPortador: 1 })])).rejects.toThrow(/mudaram nos Parâmetros/);
+    await q(`update cap_contas_fluxo set ativa = false where grupo = 12 and item = 9`);
+    await expect(reservar(rhOperador, [titulo(itens[0])])).rejects.toThrow(/12\/9 \(Vale Transporte\) está inativa.*Parâmetros/);
+    await q(`update cap_contas_fluxo set ativa = true where grupo = 12 and item = 9`);
     const lote = (await reservar(rhOperador, itens.map((i) => titulo(i)))).rows[0].lote;
     const r = (await q(`select ordem, situacao, valor::text from rh_vt_lancamentos_erp where lote = $1 order by ordem`, [lote])).rows;
     expect(r).toEqual([{ ordem: 1, situacao: "reservado", valor: "207.90" }, { ordem: 2, situacao: "reservado", valor: "207.90" }]);

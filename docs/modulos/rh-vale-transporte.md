@@ -111,7 +111,7 @@ Consistem.
     - **emissão e entrada** = dia do lançamento; **documento** = `VT` + MMAA;
     - **complemento** = `VALE TRANSPORTE - MM/AAAA` (decisão de 22/10/2026);
     - desde 22/10/2026 (migration 0521) os códigos são os **mesmos Parâmetros da folha** (regra 10 de `rh-folha.md`):
-      - o tipo "vale transporte" dá histórico, fluxo e contas contábeis;
+      - o tipo "vale transporte" dá histórico, fluxo e contas contábeis; conta de fluxo inativa não sai (migration 0536);
       - a **categoria** é única;
       - o **portador** sai da tabela empregadora × forma (FOPAG ou PIX).
       - Os códigos do VT de 0503 viraram o tipo "vale transporte"; o portador fixo (91) saiu, e a tabela de portadores precisa estar

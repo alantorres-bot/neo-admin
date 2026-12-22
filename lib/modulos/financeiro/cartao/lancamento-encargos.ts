@@ -5,20 +5,20 @@
 // (fornecedor da configuração do cartão) — decisão do Alan em 21/10/2026: o título único com a soma do mês dificultava a
 // conferência. Emissão e entrada = fechamento da fatura; vencimento = o da fatura; documento = DDMMAA do fechamento + "-" + número
 // da linha na fatura; complemento = "CARTÃO <NOME> 1x — <DESCRIÇÃO>" (até 70 caracteres). Os códigos (histórico, portador,
-// categoria, contas) vêm de crt_cartoes.lancamento_encargos: nada é inventado aqui.
+// categoria, contas contábeis) vêm de crt_cartoes.lancamento_encargos; a conta de fluxo, da natureza da linha (decisão do Alan,
+// 22/12/2026; configuração financeiro.cartao.contas_encargos). Linha não reconhecida: a pessoa escolhe a conta.
 import type { ItemALancar, ResultadoConciliacao } from "./conciliacao";
 import { montarComplemento } from "./cartoes";
 import { normalizar } from "./texto";
 
 const CAMPOS_CONFIG = [
-  "codFornecedor", "codHistorico", "codPortador", "categoriaDoc", "grupoContaFluxoCaixa", "contaFluxoCaixa", "contaContabilDebito", "contaContabilCredito",
+  "codFornecedor", "codHistorico", "codPortador", "categoriaDoc", "contaContabilDebito", "contaContabilCredito",
 ] as const;
 export type ConfigEncargos = Record<(typeof CAMPOS_CONFIG)[number], number>;
 
 export const ROTULO_CAMPO_CONFIG: Record<keyof ConfigEncargos, string> = {
   codFornecedor: "Fornecedor (banco emissor)", codHistorico: "Histórico", codPortador: "Portador", categoriaDoc: "Categoria do documento",
-  grupoContaFluxoCaixa: "Grupo da conta de fluxo", contaFluxoCaixa: "Conta de fluxo", contaContabilDebito: "Conta contábil de débito",
-  contaContabilCredito: "Conta contábil de crédito",
+  contaContabilDebito: "Conta contábil de débito", contaContabilCredito: "Conta contábil de crédito",
 };
 export const CAMPOS_CONFIG_ENCARGOS = CAMPOS_CONFIG;
 
@@ -33,6 +33,35 @@ export function lerConfigEncargos(json: unknown): ConfigEncargos | null {
     cfg[k] = v;
   }
   return cfg;
+}
+
+export const NATUREZAS_ENCARGO = ["multa", "juros", "iof", "tarifas"] as const;
+export type NaturezaEncargo = (typeof NATUREZAS_ENCARGO)[number];
+export const ROTULO_NATUREZA_ENCARGO: Record<NaturezaEncargo, string> = {
+  multa: "Multa por atraso", juros: "Juros, mora e rotativo", iof: "IOF (inclusive internacional e de atraso)", tarifas: "Anuidade, seguro e tarifas",
+};
+
+/** Natureza do encargo pela descrição da linha; nula = não reconhecida (ou multa e juros na mesma linha): a pessoa escolhe a conta. */
+export function naturezaDoEncargo(descricao: string): NaturezaEncargo | null {
+  const d = normalizar(descricao);
+  if (/\bIOF\b/.test(d)) return "iof";                                 // antes de juros: "IOF DE ATRASO", "IOF ROTATIVO"
+  if (/ANUIDADE|\bSEGURO\b|\bTARIFA/.test(d)) return "tarifas";        // antes de juros: "ANUIDADE … Juros de mora 1,00 % a.m"
+  const multa = /\bMULTA/.test(d), juros = /\bJUROS\b|\bMORA\b|\bROTATIVO/.test(d);
+  return multa === juros ? null : multa ? "multa" : "juros";
+}
+
+export type ContaEncargo = Pick<NovoLancamentoContaPagar, "grupoContaFluxoCaixa" | "contaFluxoCaixa">;
+export type ContasEncargos = Partial<Record<NaturezaEncargo, ContaEncargo>>;
+
+/** Lê financeiro.cartao.contas_encargos; o que faltar fica de fora (a pessoa escolhe a conta). */
+export function lerContasEncargos(json: unknown): ContasEncargos {
+  const o = (json && typeof json === "object" ? json : {}) as Record<string, Partial<ContaEncargo> | undefined>;
+  const contas: ContasEncargos = {};
+  for (const n of NATUREZAS_ENCARGO) {
+    const g = Number(o[n]?.grupoContaFluxoCaixa), i = Number(o[n]?.contaFluxoCaixa);
+    if (Number.isInteger(g) && g > 0 && Number.isInteger(i) && i > 0) contas[n] = { grupoContaFluxoCaixa: g, contaFluxoCaixa: i };
+  }
+  return contas;
 }
 
 /** Linhas "Encargo financeiro" a lançar: sem justificativa e fora de lançamento anterior. */
@@ -62,7 +91,8 @@ export type NovoLancamentoContaPagar = {
   dadosContabilidade: { contaContabilDebito: number; contaContabilCredito: number; listaCentroCustoContab: { contaContabil: number; centroCusto: string; valor: number }[] };
 };
 
-export type TituloEncargo = { item: ItemALancar; complemento: string; payload: NovoLancamentoContaPagar };
+/** `conta` nula = encargo não reconhecido (ou sem conta configurada): só sai com a conta escolhida pela pessoa. */
+export type TituloEncargo = { item: ItemALancar; complemento: string; conta: ContaEncargo | null; payload: Omit<NovoLancamentoContaPagar, keyof ContaEncargo> };
 export type TitulosEncargos =
   | { ok: true; titulos: TituloEncargo[]; valorCentavos: number }
   | { ok: false; erro: string; linhas: ItemALancar[]; valorCentavos: number };
@@ -73,6 +103,7 @@ const dataIso = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
 export function montarTitulosEncargos(e: {
   nomeCartao: string;
   config: ConfigEncargos | null;
+  contas: ContasEncargos;
   linhas: readonly ItemALancar[];
   fechamento: string | null;
   vencimento: string;
@@ -87,12 +118,13 @@ export function montarTitulosEncargos(e: {
   const c = e.config, fechamento = e.fechamento;
   const titulos = linhas.map((item): TituloEncargo => {
     const complemento = montarComplemento({ nome: e.nomeCartao }, 1, normalizar(item.linha.descricao));
+    const natureza = naturezaDoEncargo(item.linha.descricao);
     return {
-      item, complemento,
+      item, complemento, conta: (natureza && e.contas[natureza]) ?? null,
       payload: {
         codFornecedor: c.codFornecedor, categoriaDoc: c.categoriaDoc, codDocumento: `${documentoDoFechamento(fechamento)}-${item.linha.ordem}`, codPortador: c.codPortador,
         dataEmissao: fechamento, dataEntrada: fechamento, dataVencimento: e.vencimento, valorDocumento: item.linha.valorCentavos / 100,
-        codHistorico: c.codHistorico, complementoHistorico: complemento, grupoContaFluxoCaixa: c.grupoContaFluxoCaixa, contaFluxoCaixa: c.contaFluxoCaixa,
+        codHistorico: c.codHistorico, complementoHistorico: complemento,
         dadosContabilidade: { contaContabilDebito: c.contaContabilDebito, contaContabilCredito: c.contaContabilCredito, listaCentroCustoContab: [] },
       },
     };

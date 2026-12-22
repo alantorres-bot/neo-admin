@@ -35,7 +35,7 @@ beforeAll(async () => {
 describe("configuração (0137)", () => {
   it("cartões com os códigos dos lançamentos manuais; código inválido é recusado; chave geral começa desligada", async () => {
     const sicredi = (await q(`select lancamento_encargos as j from crt_cartoes where codigo = 'SICREDI PF'`)).rows[0].j;
-    expect(sicredi).toEqual({ codFornecedor: 80, codHistorico: 2, codPortador: 91, categoriaDoc: 17, grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28, contaContabilDebito: 3473, contaContabilCredito: 2004 });
+    expect(sicredi).toEqual({ codFornecedor: 80, codHistorico: 2, codPortador: 91, categoriaDoc: 17, contaContabilDebito: 3473, contaContabilCredito: 2004 });
     expect((await q(`select count(*)::int as n from crt_cartoes where lancamento_encargos is null`)).rows[0].n).toBe(0);
     await expect(q(`update crt_cartoes set lancamento_encargos = lancamento_encargos - 'codHistorico' where codigo = 'INTER PF'`)).rejects.toThrow(/lancamento_encargos_ck/);
     await expect(q(`update crt_cartoes set lancamento_encargos = jsonb_set(lancamento_encargos, '{codPortador}', '1.5') where codigo = 'INTER PF'`)).rejects.toThrow(/lancamento_encargos_ck/);

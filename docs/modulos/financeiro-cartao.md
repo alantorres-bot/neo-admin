@@ -135,10 +135,16 @@ Frequência: um fechamento por cartão por mês (8 cartões). As datas de fecham
     documento = **DDMMAA do fechamento + "-" + número da linha** (o ano desde 20/10/2026: só DDMM repetia todo ano no mesmo fornecedor e o
     Consistem recusava; o número da linha desde 21/10/2026, vários encargos no mesmo fornecedor); complemento
     `CARTÃO <NOME> 1x — <DESCRIÇÃO DA LINHA>` (ex.: "CARTÃO NUBANK PF 1x — MULTA DE ATRASO"; até 70 caracteres; a conciliação reconhece
-    o cartão); fornecedor, histórico, portador, categoria, grupo/conta de fluxo e contas contábeis vêm de
+    o cartão); fornecedor, histórico, portador, categoria e contas contábeis vêm de
     `crt_cartoes.lancamento_encargos` (gestor edita na aba Cartões). Valores iniciais = os dos lançamentos manuais desde jun/2026
-    (levantados pela API em 12/10/2026, confirmados pelo Alan): histórico 2, portador 91, categoria 17, fluxo 22/28, contábil
+    (levantados pela API em 12/10/2026, confirmados pelo Alan): histórico 2, portador 91, categoria 17, contábil
     débito 3473 / crédito 2004; fornecedor Sicredi 80, Inter 76, Nubank 360, PicPay 391, Itaú 276, Unicred 607.
+    - **Conta de fluxo pela natureza da linha** (decisão do Alan, 22/12/2026; migration 0194; antes era 22/28, inativada no
+      Consistem), igual para todos os cartões: multa **22/6**; juros, mora e rotativo **22/1**; IOF, inclusive internacional e de
+      atraso, **22/8**; anuidade, seguro e tarifas **22/3**. O gestor troca em Cartões > Contas dos encargos
+      (`configuracoes` `financeiro.cartao.contas_encargos`, por `crt_salvar_contas_encargos`).
+    - Linha não reconhecida (ex.: "ENCARGO", "PARCELAMENTO DE FATURA", ou multa e juros na mesma linha): o painel não adivinha; a
+      pessoa escolhe a conta no diálogo de lançar. Regra em `naturezaDoEncargo` (`lancamento-encargos.ts`).
 33. **Botão com conferência**: "Lançar N títulos no Consistem" mostra os títulos exatos (um por linha); operador ou gestor confirma. Nada sai sozinho. A chave
     geral `financeiro.cartao.lancar_encargos_no_erp` começa **desligada** (o quadro só mostra a prévia). Só mês **em conciliação**.
 34. **Um lançamento ativo por linha de encargo** (reservado, enviando ou lançado, sem exclusão no Consistem; até 21/10/2026 era um
@@ -186,12 +192,19 @@ Frequência: um fechamento por cartão por mês (8 cartões). As datas de fecham
 48. **Marketplace** (Mercado Livre, EBAZAR; caixa "marketplace"): a nota é emitida pelo **vendedor**; sem fornecedor próprio e
     **sem botão Lançar** — a conciliação casa pelo **valor** com o título da nota lançada no Consistem.
 50. **Listas do Consistem** (planilhas enviadas pelo Alan em 13/10/2026; migration 0143): `cap_categorias_fornecedor` (27) e
-    `cap_contas_fluxo` (209, grupo × item, ativa/inativa). No fornecedor, **codGrupo = grupo do fluxo** e **item = a conta**
+    `cap_contas_fluxo` (grupo × item, ativa/inativa; 270 contas, 234 ativas, desde 22/12/2026). No fornecedor, **codGrupo = grupo do fluxo** e **item = a conta**
     (confirmado pelo Alan). Cadastro do fornecedor, diálogo de lançar, estabelecimento e códigos de encargos do cartão usam
     listas em vez de números. Correções: alimentação 12/6 (era 10/15 Insumos); Mercado Livre sem conta de fluxo.
+    - **A lista não sincroniza sozinha:** a API do Consistem só lista os grupos (`GET financeiro/v10/gruposFluxoCaixa`). Toda conta
+      criada, renomeada ou inativada no Consistem exige **nova carga manual** por migration, como a 0194; nenhuma linha é apagada.
+    - **Trava de conta inativa** (0194 e 0536): título com conta inativa ou fora da lista não é reservado, reenviado nem enviado
+      (encargos, compra, agrupado, provisório, desdobramento, folha e VT); a mensagem diz a conta e onde trocar. A validação é uma
+      só, a **função pública** `conta_fluxo_recusa(jsonb)`: recebe `{grupoContaFluxoCaixa, contaFluxoCaixa}` e devolve o motivo, ou
+      nulo. O registro da resposta do Consistem nunca é barrado.
+    - Cartões, Estabelecimentos e Parâmetros do RH mostram o aviso na conta configurada que estiver inativa.
 51. **Fornecedores genéricos por tipo de aquisição** (decisão do Alan, 13/10/2026; cadastrados por ele na tela do Consistem;
     migration 0144): 1372 HOSPEDAGEM (13/7), 1373 ESTACIONAMENTO E PEDAGIOS (estacionamento 18/7, pedágio 18/8), 1374 PASSAGENS
-    AEREAS (13/6), 1375 LOCACAO DE VEICULOS (22/26), 1376 TRANSPORTE POR APLICATIVO (13/5), 1377 COMBUSTIVEIS E LUBRIFICANTES
+    AEREAS (13/6), 1375 LOCACAO DE VEICULOS (estabelecimentos em 13/5 desde 22/12/2026, decisão do Alan; a 22/26 foi inativada), 1376 TRANSPORTE POR APLICATIVO (13/5), 1377 COMBUSTIVEIS E LUBRIFICANTES
     (18/4), 1378 ALIMENTACAO E REFEICOES (12/6), 1379 SOFTWARES E ASSINATURAS (16/4), 1380 MATERIAL DE COPA E LIMPEZA (16/7, sem
     estabelecimento no dicionário), 1381 FARMACIA E MEDICAMENTOS (12/24; DROGARIA e FARMACIA). Cada estabelecimento do tipo sugere
     o genérico e a conta de fluxo do tipo (a conta do título vem do estabelecimento, mesmo onde o cadastro do fornecedor tem

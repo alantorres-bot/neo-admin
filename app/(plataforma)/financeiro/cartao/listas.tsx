@@ -4,7 +4,7 @@
 // números digitados. Usadas no cadastro do fornecedor, no lançamento da compra, no estabelecimento e nos códigos do cartão.
 import { useState } from "react";
 
-import type { CategoriaFornecedor, ContaFluxo } from "@/lib/modulos/financeiro/cartao/listas";
+import { contaFluxoInativa, type CategoriaFornecedor, type ContaFluxo } from "@/lib/modulos/financeiro/cartao/listas";
 
 const SELECAO = "h-8 w-full rounded-[3px] border border-input bg-white px-2 text-[13px]";
 const chave = (grupo?: number | null, item?: number | null) => (grupo && item ? `${grupo}/${item}` : "");
@@ -39,16 +39,21 @@ export function SeletorContaFluxo({ contas, grupo, item, aoMudar, id }: {
 }
 
 /** Para formulários (FormData): a lista mais dois campos ocultos `<prefixo>grupoContaFluxoCaixa` e `<prefixo>contaFluxoCaixa`. */
-export function CampoContaFluxo({ contas, prefixo, grupo, conta }: { contas: readonly ContaFluxo[]; prefixo: string; grupo?: number | null; conta?: number | null }) {
+export function CampoContaFluxo({ contas, prefixo, grupo, conta, rotulo = "Conta de fluxo de caixa" }: { contas: readonly ContaFluxo[]; prefixo: string; rotulo?: string; grupo?: number | null; conta?: number | null }) {
   const [valor, setValor] = useState<{ g: number | null; i: number | null }>({ g: grupo ?? null, i: conta ?? null });
   return (
     <label className="block space-y-1 text-sm sm:col-span-2">
-      <span className="block font-medium">Conta de fluxo de caixa</span>
+      <span className="block font-medium">{rotulo}</span>
       <SeletorContaFluxo contas={contas} grupo={valor.g} item={valor.i} aoMudar={(g, i) => setValor({ g, i })} />
       <input type="hidden" name={`${prefixo}grupoContaFluxoCaixa`} value={valor.g ?? ""} />
       <input type="hidden" name={`${prefixo}contaFluxoCaixa`} value={valor.i ?? ""} />
     </label>
   );
+}
+
+/** Aviso ao lado de uma conta configurada que o Consistem recusaria. */
+export function AvisoContaInativa({ contas, grupo, item }: { contas: readonly ContaFluxo[]; grupo?: number | null; item?: number | null }) {
+  return contaFluxoInativa(contas, grupo, item) ? <span className="block text-xs font-medium text-amber-800">Conta inativa no Consistem: troque antes de lançar</span> : null;
 }
 
 export function SeletorCategoria({ categorias, valor, aoMudar }: { categorias: readonly CategoriaFornecedor[]; valor: number | null; aoMudar: (v: number | null) => void }) {

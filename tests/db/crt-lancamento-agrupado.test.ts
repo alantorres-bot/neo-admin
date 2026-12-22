@@ -48,6 +48,7 @@ describe("lançamento agrupado (0150)", () => {
     await expect(reservar(finOperador, [linha[1], linha[5]], 19.67)).rejects.toThrow(/valor positivo/);
     await expect(reservar(finOperador, tres, 200)).rejects.toThrow(/soma das linhas \(R\$ 215,87\)/);
     await expect(reservar(finOperador, tres, 215.87, { codFornecedor: null })).rejects.toThrow(/fornecedor/);
+    await expect(reservar(finOperador, tres, 215.87, { grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28 })).rejects.toThrow(/inativa/);
   });
   it("um título para as três linhas; lançado casa todas; a linha não entra de novo; prova sem delete", async () => {
     const tres = [linha[1], linha[2], linha[3]];

@@ -224,6 +224,8 @@ O que a amostra de setembro mostrou (é por isso que existem as conferências da
     - **Códigos** nos Parâmetros (`configuracoes` `rh.lancamento`), os **mesmos para a folha e o VT**:
       - **por tipo** (vale transporte, salário, férias, 13º 1ª, 13º 2ª, avulso): histórico, grupo e conta de fluxo, contas
         contábeis de débito e crédito. A conta contábil depende só do tipo.
+      - Conta de fluxo **inativa no Consistem** não sai (migration 0536): a reserva e o envio recusam, e os Parâmetros mostram o
+        aviso. O RH confere pela função pública `conta_fluxo_recusa` (regra 50 de `financeiro-cartao.md`).
       - **centro de custo** por tipo (opcional; migration 0528, 05/11/2026): só quando a conta de débito exige centro no
         Consistem (Cadastro dos Centros de Custo por Conta Contábil). O título inteiro vai num item de `listaCentroCustoContab`
         (`contaContabil` = débito, `centroCusto`, `valor` = valor do título). Desde 11/2026 a **3303** exige; salário e 13º usam

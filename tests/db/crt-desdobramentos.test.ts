@@ -66,6 +66,7 @@ describe("reservar o desdobramento (0165)", () => {
     await expect(reservar(finOperador, linha[1], { parcelas: [...parcelas()].reverse() })).rejects.toThrow(/em ordem/);
     await expect(reservar(finOperador, linha[1], { parcelas: parcelas(499.15) })).rejects.toThrow(/soma das parcelas/);
     await expect(reservar(finOperador, linha[1], { parcelas: parcelas(499.13, { codFornecedor: 9 }) })).rejects.toThrow(/fornecedor do título original/);
+    await expect(reservar(finOperador, linha[1], { parcelas: parcelas(499.13, { grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28 }) })).rejects.toThrow(/inativa/);
     // A última fecha o total (arredondamento do emissor).
     const l = (await reservar(finOperador, linha[2], { cod: "40002", antes: antes(2994.8, { codLancamento: "40002" }), parcelas: parcelas(499.15) })).rows[0].lote as string;
     expect((await doLote(l)).map((x) => Number(x.valor))).toEqual([499.13, 499.13, 499.13, 499.13, 499.15]);

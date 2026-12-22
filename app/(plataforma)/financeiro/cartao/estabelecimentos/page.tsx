@@ -11,6 +11,7 @@ import { criarClienteServidor } from "@/lib/supabase/servidor";
 import { rotuloContaFluxo } from "@/lib/modulos/financeiro/cartao/listas";
 import { lerCadastroOutros, lerEmpresas, lerEstabelecimentos, lerListasConsistem } from "../dados";
 import { BotaoLigarOuCadastrar } from "../fornecedores";
+import { AvisoContaInativa } from "../listas";
 import { DialogoEstabelecimento } from "./form-estabelecimento";
 
 export const metadata: Metadata = { title: "Estabelecimentos (dicionário)" };
@@ -68,7 +69,8 @@ export default async function PaginaEstabelecimentos({ searchParams }: PageProps
                   : podeOperar && empresaId ? <BotaoLigarOuCadastrar estabelecimento={{ id: e.id, padrao: e.padrao, grupo: e.lancamento_erp?.grupoContaFluxoCaixa, item: e.lancamento_erp?.contaFluxoCaixa }} empresaId={empresaId} cadastro={cadastro} listas={listas} podeCadastrar={ligado} />
                   : <span className="text-muted-foreground">sem fornecedor</span>}
               </TableCell>
-              <TableCell className="text-xs tabular-nums">{e.lancamento_erp?.contaFluxoCaixa || e.lancamento_erp?.contaContabilDebito ? `${rotuloContaFluxo(listas.contasFluxo, e.lancamento_erp.grupoContaFluxoCaixa, e.lancamento_erp.contaFluxoCaixa) || "—"} · contábil ${e.lancamento_erp.contaContabilDebito ?? "—"}` : <span className="text-muted-foreground">sem sugestão</span>}</TableCell>
+              <TableCell className="text-xs tabular-nums">{e.lancamento_erp?.contaFluxoCaixa || e.lancamento_erp?.contaContabilDebito ? `${rotuloContaFluxo(listas.contasFluxo, e.lancamento_erp.grupoContaFluxoCaixa, e.lancamento_erp.contaFluxoCaixa) || "—"} · contábil ${e.lancamento_erp.contaContabilDebito ?? "—"}` : <span className="text-muted-foreground">sem sugestão</span>}
+                <AvisoContaInativa contas={listas.contasFluxo} grupo={e.lancamento_erp?.grupoContaFluxoCaixa} item={e.lancamento_erp?.contaFluxoCaixa} /></TableCell>
               <TableCell>{e.ativo ? <Badge variant="outline" className="border-marca text-marca">Ativo</Badge> : <Badge variant="outline">Inativo</Badge>}</TableCell>
               {podeOperar && <TableCell><DialogoEstabelecimento estabelecimento={e} contasFluxo={listas.contasFluxo} /></TableCell>}
             </TableRow>

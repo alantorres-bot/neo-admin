@@ -10,10 +10,12 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { NovoLancamentoContaPagar } from "@/lib/modulos/financeiro/cartao/lancamento-encargos";
+import type { TituloEncargo } from "@/lib/modulos/financeiro/cartao/lancamento-encargos";
+import { contaFluxoInativa, rotuloContaFluxo, type ContaFluxo } from "@/lib/modulos/financeiro/cartao/listas";
 import { formatarData, formatarMoeda } from "@/lib/modulos/financeiro/recebiveis/formatos";
 import { lancarEncargos, resolverLancamentoEncargos } from "../acoes";
 import type { LancamentoErpLinha, QuadroEncargos as Dados } from "../dados";
+import { SeletorContaFluxo } from "../listas";
 import { BotaoReenviar } from "./compras";
 import { BotaoExcluidoNoConsistem } from "./desdobrar";
 
@@ -21,13 +23,12 @@ const quando = (iso: string | null) => (iso ? new Date(iso).toLocaleString("pt-B
 const centavos = (v: number | string) => Math.round(Number(v) * 100);
 
 /** Códigos comuns aos títulos de encargos (os mesmos em todas as linhas). */
-function CodigosComuns({ p, fornecedorNome }: { p: NovoLancamentoContaPagar; fornecedorNome: string | null }) {
+function CodigosComuns({ p, fornecedorNome }: { p: TituloEncargo["payload"]; fornecedorNome: string | null }) {
   const itens: [string, string][] = [
     ["Fornecedor", `${p.codFornecedor}${fornecedorNome ? ` · ${fornecedorNome}` : ""}`],
     ["Emissão e entrada", formatarData(p.dataEmissao)],
     ["Vencimento", formatarData(p.dataVencimento)],
     ["Histórico · Portador · Categoria", `${p.codHistorico} · ${p.codPortador} · ${p.categoriaDoc}`],
-    ["Fluxo de caixa (grupo · conta)", `${p.grupoContaFluxoCaixa} · ${p.contaFluxoCaixa}`],
     ["Contábil (débito · crédito)", `${p.dadosContabilidade.contaContabilDebito} · ${p.dadosContabilidade.contaContabilCredito}`],
   ];
   return (
@@ -37,16 +38,29 @@ function CodigosComuns({ p, fornecedorNome }: { p: NovoLancamentoContaPagar; for
   );
 }
 
-function TitulosPorLinha({ titulos }: { titulos: { item: { linha: { id: string; descricao: string } }; payload: NovoLancamentoContaPagar }[] }) {
+type Escolhidas = Record<string, { grupo: number; conta: number }>;
+
+/** `escolher`: no diálogo, a pessoa escolhe a conta da linha que o painel não reconhece. */
+function TitulosPorLinha({ titulos, contas, escolhidas = {}, escolher }: { titulos: TituloEncargo[]; contas: readonly ContaFluxo[]; escolhidas?: Escolhidas; escolher?: (linha: string, conta: Escolhidas[string] | null) => void }) {
   return (
     <Table>
-      <TableHeader><TableRow><TableHead>Linha da fatura</TableHead><TableHead>Documento</TableHead><TableHead>Complemento</TableHead><TableHead className="text-right">Valor</TableHead></TableRow></TableHeader>
+      <TableHeader><TableRow><TableHead>Linha da fatura</TableHead><TableHead>Documento</TableHead><TableHead>Complemento</TableHead><TableHead>Conta de fluxo</TableHead><TableHead className="text-right">Valor</TableHead></TableRow></TableHeader>
       <TableBody>
         {titulos.map((x) => (
           <TableRow key={x.item.linha.id}>
             <TableCell>{x.item.linha.descricao}</TableCell>
             <TableCell className="tabular-nums">{x.payload.codDocumento}</TableCell>
             <TableCell className="font-mono text-xs">{x.payload.complementoHistorico}</TableCell>
+            <TableCell>
+              {x.conta ? <>
+                {rotuloContaFluxo(contas, x.conta.grupoContaFluxoCaixa, x.conta.contaFluxoCaixa)}
+                {contaFluxoInativa(contas, x.conta.grupoContaFluxoCaixa, x.conta.contaFluxoCaixa) && <p className="text-xs font-medium text-amber-800">Inativa: troque na aba Cartões</p>}
+              </> : escolher ? (
+                <label><span className="sr-only">Conta de fluxo de {x.item.linha.descricao}</span>
+                  <SeletorContaFluxo contas={contas} grupo={escolhidas[x.item.linha.id]?.grupo} item={escolhidas[x.item.linha.id]?.conta} aoMudar={(g, i) => escolher(x.item.linha.id, g && i ? { grupo: g, conta: i } : null)} />
+                </label>
+              ) : <span className="text-xs font-medium text-amber-800">Não reconhecida: escolha ao lançar</span>}
+            </TableCell>
             <TableCell className="text-right tabular-nums">{formatarMoeda(Math.round(x.payload.valorDocumento * 100))}</TableCell>
           </TableRow>
         ))}
@@ -70,7 +84,7 @@ export function QuadroEncargos({ dados, faturaId, podeOperar, podeGestor = false
         <div>
           <h3 className="text-sm font-bold">Encargos do mês{pendentes > 0 ? `: ${pendentes} a lançar, ${formatarMoeda(t.valorCentavos)}` : ""}</h3>
           <p className="text-xs text-muted-foreground">
-            Um título por linha de encargo (multa, IOF, juros, anuidade, tarifa) contra o banco emissor, com os códigos do cartão (aba Cartões).
+            Um título por linha de encargo (multa, IOF, juros, anuidade, tarifa) contra o banco emissor, com os códigos do cartão e a conta de fluxo pela natureza da linha (aba Cartões).
             {!ligado && " O lançamento pelo painel está desligado: os títulos abaixo são só a prévia do que seria enviado."}
             {ligado && !mesAberto && " O mês desta fatura não está em conciliação: nada é lançado daqui."}
           </p>
@@ -83,7 +97,7 @@ export function QuadroEncargos({ dados, faturaId, podeOperar, podeGestor = false
 
       {pendentes > 0 && (t.ok ? (
         <div className="space-y-2">
-          <TitulosPorLinha titulos={t.titulos} />
+          <TitulosPorLinha titulos={t.titulos} contas={dados.contasFluxo} />
           <CodigosComuns p={t.titulos[0].payload} fornecedorNome={fornecedorNome} />
         </div>
       ) : (
@@ -138,14 +152,16 @@ function BotaoLancar({ faturaId, dados }: { faturaId: string; dados: Dados }) {
   const router = useRouter();
   const [aberto, setAberto] = useState(false);
   const [erro, setErro] = useState<string>();
+  const [escolhidas, setEscolhidas] = useState<Escolhidas>({});
   const [pendente, iniciar] = useTransition();
   const t = dados.titulos;
   if (!t.ok) return null;
+  const faltaConta = t.titulos.some((x) => !x.conta && !escolhidas[x.item.linha.id]);
   const n = t.titulos.length;
   function confirmar() {
     if (!t.ok) return;
     iniciar(async () => {
-      const r = await lancarEncargos({ faturaId, linhas: t.titulos.map((x) => x.item.linha.id) });
+      const r = await lancarEncargos({ faturaId, linhas: t.titulos.map((x) => x.item.linha.id), contas: escolhidas });
       if (r.ok) { toast.success(r.aviso); setAberto(false); router.refresh(); } else { setErro(r.erro); router.refresh(); }
     });
   }
@@ -154,17 +170,18 @@ function BotaoLancar({ faturaId, dados }: { faturaId: string; dados: Dados }) {
       <Button onClick={() => { setErro(undefined); setAberto(true); }}>Lançar {n === 1 ? "1 título" : `${n} títulos`} no Consistem</Button>
       {aberto && (
         <Dialog open onOpenChange={(v) => { if (!v && !pendente) setAberto(false); }}>
-          <DialogContent className="sm:max-w-2xl">
+          <DialogContent className="sm:max-w-3xl">
             <DialogHeader>
               <DialogTitle>Lançar os encargos no Consistem</DialogTitle>
               <DialogDescription>Confira os títulos: um por linha de encargo. Ao confirmar, eles são criados no Contas a Pagar do Consistem, em ordem, uma única vez, e cada linha fica casada com o seu título.</DialogDescription>
             </DialogHeader>
-            <TitulosPorLinha titulos={t.titulos} />
+            <TitulosPorLinha titulos={t.titulos} contas={dados.contasFluxo} escolhidas={escolhidas}
+              escolher={(linha, conta) => setEscolhidas((s) => { const n = { ...s }; if (conta) n[linha] = conta; else delete n[linha]; return n; })} />
             <CodigosComuns p={t.titulos[0].payload} fornecedorNome={dados.fornecedorNome} />
             {erro && <p role="alert" className="text-sm text-destructive">{erro}</p>}
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={() => setAberto(false)} disabled={pendente}>Voltar</Button>
-              <Button onClick={confirmar} disabled={pendente}>{pendente ? "Lançando…" : `Lançar ${n === 1 ? "1 título" : `${n} títulos`} (${formatarMoeda(t.valorCentavos)})`}</Button>
+              <Button onClick={confirmar} disabled={pendente || faltaConta}>{pendente ? "Lançando…" : `Lançar ${n === 1 ? "1 título" : `${n} títulos`} (${formatarMoeda(t.valorCentavos)})`}</Button>
             </div>
           </DialogContent>
         </Dialog>
