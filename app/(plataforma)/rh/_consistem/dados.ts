@@ -1,5 +1,5 @@
 // Parâmetros dos títulos do RH no Consistem (folha e VT; migration 0521). Leitura com o RLS de quem chama.
-import { lerParametrosLancamento, type ParametrosLancamento } from "@/lib/modulos/rh/lancamento";
+import { lerParametrosLancamento, TIPOS_TITULO, type ParametrosLancamento, type TipoTitulo } from "@/lib/modulos/rh/lancamento";
 import { criarClienteServidor } from "@/lib/supabase/servidor";
 
 type Cliente = Awaited<ReturnType<typeof criarClienteServidor>>;
@@ -15,6 +15,16 @@ export async function lerParametrosRh(supabase: Cliente): Promise<ParametrosRh> 
   const valor = (k: string) => (data ?? []).find((c) => c.chave === k)?.valor;
   const bruto = valor(CHAVE_PARAMETROS);
   return { parametros: lerParametrosLancamento(bruto), bruto, vtLigado: valor(CHAVE_VT_LIGADO) === true, folhaLigado: valor(CHAVE_FOLHA_LIGADO) === true };
+}
+
+/** Tipos com conta de fluxo que o Consistem recusaria (função pública do Financeiro, 0194: o RH não lê a lista de contas). */
+export async function lerContasRecusadas(supabase: Cliente, p: ParametrosLancamento): Promise<Partial<Record<TipoTitulo, string>>> {
+  const avisos = await Promise.all(TIPOS_TITULO.filter((t) => p.tipos[t]).map(async (t) => {
+    const { data, error } = await supabase.rpc("conta_fluxo_recusa", { p_codigos: p.tipos[t] });
+    if (error) throw new Error(`Falha ao conferir a conta de fluxo: ${error.message}`);
+    return [t, data as string | null] as const;
+  }));
+  return Object.fromEntries(avisos.filter(([, a]) => a));
 }
 
 /** Empregadores do cadastro (ativos), para as linhas da tabela de portadores. */

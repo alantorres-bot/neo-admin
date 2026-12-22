@@ -11,8 +11,8 @@ const linha: Record<string, string> = {};
 const q = (sql: string, p: unknown[] = []) => db.query<Linha>(sql, p);
 const rpc = (usuario: string, sql: string, p: unknown[] = []) => como(db, usuario, () => q(sql, p));
 const servico = (sql: string, p: unknown[] = []) => como(db, "service", () => q(sql, p));
-const titulo = (l: string, valor: number, complemento = "CARTÃO NUBANK PF 1x — MULTA DE ATRASO") =>
-  ({ linha: l, payload: { codFornecedor: 360, valorDocumento: valor, complementoHistorico: complemento, dataVencimento: "2026-10-27" } });
+const titulo = (l: string, valor: number, complemento = "CARTÃO NUBANK PF 1x — MULTA DE ATRASO", extra: Record<string, unknown> = {}) =>
+  ({ linha: l, payload: { codFornecedor: 360, valorDocumento: valor, complementoHistorico: complemento, dataVencimento: "2026-10-27", ...extra } });
 const reservar = (u: string, titulos: unknown[]) => rpc(u, `select crt_reservar_lancamentos_encargos($1, $2::jsonb) as lote`, [fatura, JSON.stringify(titulos)]);
 const doLote = async (lote: string) => (await q(`select id, linha_origem, parcela, parcelas, situacao from crt_lancamentos_erp where lote = $1 order by parcela`, [lote])).rows;
 const lancar = async (id: string, cod: string) => {
@@ -64,6 +64,45 @@ describe("encargos: um título por linha", () => {
     // A linha 3 entra noutro lote, no mesmo mês (não há mais "um encargo por mês").
     const outro = (await reservar(finOperador, [titulo(linha[3], 506.15, "CARTÃO NUBANK PF 1x — JUROS DE ATRASO")])).rows[0].lote;
     expect(await doLote(outro)).toHaveLength(1);
+  });
+});
+
+describe("conta de fluxo inativa (0194)", () => {
+  it("encargo não é reservado, enviado nem reenviado; a resposta do Consistem é registrada mesmo assim", async () => {
+    const multa = { grupoContaFluxoCaixa: 22, contaFluxoCaixa: 6 };
+    const outra = (await q(`select empresa_id from crt_faturas where id = $1`, [fatura])).rows[0].empresa_id;
+    const f = (await rpc(finOperador, `select crt_importar_fatura($1, 'INTER PF', '2026-10-28', 30, 'inter', 'g.pdf', $2::jsonb) as id`,
+      [outra, JSON.stringify([{ ordem: 1, descricao: "MULTA", valor: 10, descartada: false }, { ordem: 2, descricao: "MULTA 2", valor: 20, descartada: false }])])).rows[0].id;
+    const ls = (await q(`select id from crt_fatura_linhas where fatura_id = $1 order by ordem`, [f])).rows.map((l) => l.id as string);
+    const reservarF = (extra: Record<string, unknown>) => rpc(finOperador, `select crt_reservar_lancamentos_encargos($1, $2::jsonb) as lote`,
+      [f, JSON.stringify([titulo(ls[0], 10, "A", extra), titulo(ls[1], 20, "B", extra)])]);
+    await expect(reservarF({ grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28 })).rejects.toThrow(/22\/28 \(Taxas e Mensalidades\) está inativa.*Contas dos encargos/);
+    await expect(reservarF({ grupoContaFluxoCaixa: 22, contaFluxoCaixa: 999 })).rejects.toThrow(/22\/999 não existe/);
+    await expect(reservarF({ grupoContaFluxoCaixa: 22 })).rejects.toThrow(/22\/\? não existe/);
+    const lote = (await reservarF(multa)).rows[0].lote;
+    const [a, b] = await doLote(lote);
+    await servico(`select crt_iniciar_envio_erp($1)`, [a.id]);
+    await q(`update cap_contas_fluxo set ativa = false where grupo = 22 and item = 6`);
+    await expect(servico(`select crt_iniciar_envio_erp($1)`, [b.id])).rejects.toThrow(/inativa/);
+    await servico(`select crt_concluir_lancamento_erp($1, null, null, 'HTTP 400')`, [a.id]);
+    await servico(`select crt_interromper_lote($1, 'Envio interrompido')`, [lote]);
+    expect((await doLote(lote)).map((x) => x.situacao)).toEqual(["erro", "erro"]);
+    await expect(rpc(finOperador, `select crt_reenviar_lancamentos($1)`, [lote])).rejects.toThrow(/inativa/);
+    await q(`update cap_contas_fluxo set ativa = true where grupo = 22 and item = 6`);
+    expect((await rpc(finOperador, `select crt_reenviar_lancamentos($1) as lote`, [lote])).rows[0].lote).toBeTruthy();
+  });
+
+  it("contas por natureza: só o gestor altera, todas preenchidas e ativas", async () => {
+    const c = (item: number) => ({ grupoContaFluxoCaixa: 22, contaFluxoCaixa: item });
+    const contas = { multa: c(6), juros: c(1), iof: c(8), tarifas: c(3) };
+    const ler = async () => (await q(`select valor from configuracoes where chave = 'financeiro.cartao.contas_encargos'`)).rows[0].valor;
+    const salvar = (u: string, p: unknown) => rpc(u, `select crt_salvar_contas_encargos($1::jsonb)`, [JSON.stringify(p)]);
+    expect(await ler()).toEqual(contas);
+    await expect(salvar(finOperador, contas)).rejects.toThrow(/Somente gestor/);
+    await expect(salvar(finGestor, { ...contas, iof: c(28) })).rejects.toThrow(/inativa/);
+    await expect(salvar(finGestor, { ...contas, iof: undefined })).rejects.toThrow(/falta: iof/);
+    await salvar(finGestor, { ...contas, iof: c(3) });
+    expect((await ler()).iof).toEqual(c(3));
   });
 });
 

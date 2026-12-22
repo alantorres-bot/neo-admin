@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { identificarCartaoDoTitulo } from "./cartoes";
 import { CARTOES_TESTE } from "./cartoes.test";
 import { conciliar, type DecisaoItem, type LinhaFatura, type TituloPagar } from "./conciliacao";
-import { documentoDoFechamento, encargosALancar, lerConfigEncargos, montarTitulosEncargos } from "./lancamento-encargos";
+import { documentoDoFechamento, encargosALancar, lerConfigEncargos, lerContasEncargos, montarTitulosEncargos, naturezaDoEncargo } from "./lancamento-encargos";
 
 const SICREDI_PF = CARTOES_TESTE.find((c) => c.codigo === "SICREDI PF")!;
 const CONFIG = {
-  codFornecedor: 80, codHistorico: 2, codPortador: 91, categoriaDoc: 17, grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28, contaContabilDebito: 3473, contaContabilCredito: 2004,
+  codFornecedor: 80, codHistorico: 2, codPortador: 91, categoriaDoc: 17, contaContabilDebito: 3473, contaContabilCredito: 2004,
 };
+const conta = (item: number) => ({ grupoContaFluxoCaixa: 22, contaFluxoCaixa: item });
+const CONTAS = { multa: conta(6), juros: conta(1), iof: conta(8), tarifas: conta(3) };
 const linha = (id: string, descricao: string, reais: number): LinhaFatura => ({
   id, ordem: Number(id.replace(/\D/g, "")) || 1, dataCompra: "2026-09-20", descricao, valorCentavos: Math.round(reais * 100), parcelaNum: null, parcelaTotal: null,
 });
@@ -33,7 +35,7 @@ describe("encargos a lançar", () => {
 
 describe("títulos de encargos (um por linha)", () => {
   it("monta um corpo do Consistem por linha, com as datas do fechamento e os códigos do cartão", () => {
-    const t = montarTitulosEncargos({ nomeCartao: "SICREDI PF", config: CONFIG, linhas: encargosALancar(base()), fechamento: "2026-09-26", vencimento: "2026-10-13" });
+    const t = montarTitulosEncargos({ nomeCartao: "SICREDI PF", config: CONFIG, contas: CONTAS, linhas: encargosALancar(base()), fechamento: "2026-09-26", vencimento: "2026-10-13" });
     expect(t.ok).toBe(true);
     if (!t.ok) return;
     expect(t.valorCentavos).toBe(9_234);
@@ -42,23 +44,24 @@ describe("títulos de encargos (um por linha)", () => {
       ["260926-2", 50, "CARTÃO SICREDI PF 1x — JUROS DE MORA"],
       ["260926-5", 30, "CARTÃO SICREDI PF 1x — ANUIDADE DIFERENCIADA"],
     ]);
+    expect(t.titulos.map((x) => x.conta?.contaFluxoCaixa)).toEqual([8, 1, 3]);
     expect(t.titulos[0].payload).toEqual({
       codFornecedor: 80, categoriaDoc: 17, codDocumento: "260926-1", codPortador: 91, dataEmissao: "2026-09-26", dataEntrada: "2026-09-26", dataVencimento: "2026-10-13",
-      valorDocumento: 12.34, codHistorico: 2, complementoHistorico: "CARTÃO SICREDI PF 1x — IOF COMPRA INTERNACIONAL", grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28,
+      valorDocumento: 12.34, codHistorico: 2, complementoHistorico: "CARTÃO SICREDI PF 1x — IOF COMPRA INTERNACIONAL",
       dadosContabilidade: { contaContabilDebito: 3473, contaContabilCredito: 2004, listaCentroCustoContab: [] },
     });
   });
   it("recusa sem configuração, sem fechamento, sem linhas ou com linha não positiva", () => {
     const linhas = encargosALancar(base());
-    expect(montarTitulosEncargos({ nomeCartao: "X", config: null, linhas, fechamento: "2026-09-26", vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /códigos do Consistem/ });
-    expect(montarTitulosEncargos({ nomeCartao: "X", config: CONFIG, linhas, fechamento: null, vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /fechamento/ });
-    expect(montarTitulosEncargos({ nomeCartao: "X", config: CONFIG, linhas: [], fechamento: "2026-09-26", vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /Nenhum encargo/ });
+    expect(montarTitulosEncargos({ nomeCartao: "X", config: null, contas: CONTAS, linhas, fechamento: "2026-09-26", vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /códigos do Consistem/ });
+    expect(montarTitulosEncargos({ nomeCartao: "X", config: CONFIG, contas: CONTAS, linhas, fechamento: null, vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /fechamento/ });
+    expect(montarTitulosEncargos({ nomeCartao: "X", config: CONFIG, contas: CONTAS, linhas: [], fechamento: "2026-09-26", vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /Nenhum encargo/ });
     const negativa = [{ ...linhas[0], linha: { ...linhas[0].linha, valorCentavos: -100 } }];
-    expect(montarTitulosEncargos({ nomeCartao: "X", config: CONFIG, linhas: negativa, fechamento: "2026-09-26", vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /não tem valor positivo/ });
+    expect(montarTitulosEncargos({ nomeCartao: "X", config: CONFIG, contas: CONTAS, linhas: negativa, fechamento: "2026-09-26", vencimento: "2026-10-10" })).toMatchObject({ ok: false, erro: /não tem valor positivo/ });
   });
   it("complemento até 60 caracteres e reconhecido como do cartão", () => {
     const longa = [{ ...encargosALancar(base())[0], linha: { ...LINHAS[0], descricao: "IOF ".repeat(30) } }];
-    const t = montarTitulosEncargos({ nomeCartao: "SICREDI PF", config: CONFIG, linhas: longa, fechamento: "2026-09-26", vencimento: "2026-10-10" });
+    const t = montarTitulosEncargos({ nomeCartao: "SICREDI PF", config: CONFIG, contas: CONTAS, linhas: longa, fechamento: "2026-09-26", vencimento: "2026-10-10" });
     expect(t.ok && t.titulos[0].complemento.length).toBe(60);
     const id = identificarCartaoDoTitulo({ complemento: t.ok ? t.titulos[0].complemento : "", vencimento: "2026-10-10" }, CARTOES_TESTE);
     expect(id.situacao === "cartao" && id.cartao?.codigo).toBe("SICREDI PF");
@@ -68,9 +71,26 @@ describe("títulos de encargos (um por linha)", () => {
     expect(documentoDoFechamento("2026-10-19")).toBe("191026");   // com o ano: DDMM repete todo ano no mesmo fornecedor
     expect(lerConfigEncargos(CONFIG)).toEqual(CONFIG);
     expect(lerConfigEncargos({ ...CONFIG, codHistorico: "2" })).toEqual(CONFIG);
-    expect(lerConfigEncargos({ ...CONFIG, contaFluxoCaixa: 0 })).toBeNull();
+    expect(lerConfigEncargos({ ...CONFIG, codFornecedor: 0 })).toBeNull();
     expect(lerConfigEncargos({ ...CONFIG, codPortador: 1.5 })).toBeNull();
     expect(lerConfigEncargos(null)).toBeNull();
+  });
+});
+
+describe("conta de fluxo pela natureza do encargo", () => {
+  it.each([
+    ["MULTA POR ATRASO", "multa"], ["MULTA DE ATRASO", "multa"], ["Multa de atraso", "multa"],
+    ["JUROS DE MORA", "juros"], ["JUROS DE ATRASO", "juros"], ["ENCARGOS ROTATIVO", "juros"], ["ROTATIVO SALDO FINANCIA", "juros"],
+    ["IOF", "iof"], ["IOF DE ATRASO", "iof"], ["IOF INTERNACIONAL", "iof"], ['IOF DE "LOJA X"', "iof"],
+    ["SEGURO CARTAO CTP", "tarifas"], ["ANUIDADE- PARCELA", "tarifas"], ["ANUIDADE DIFERENCI05/12", "tarifas"],
+    ["ANUIDADE DIFERENCI03/12 20,50 Juros de mora 1,00 % a.m", "tarifas"], ["TARIFA SAQUE", "tarifas"],
+    ["ENCARGO", null], ["PARCELAMENTO DE FATURA", null], ["MULTA E JUROS DE MORA", null],
+  ])("%s → %s", (descricao, natureza) => expect(naturezaDoEncargo(descricao)).toBe(natureza));
+
+  it("não reconhecida ou sem conta configurada fica sem conta: a pessoa escolhe", () => {
+    const itens = encargosALancar(base()).slice(0, 2).map((a, i) => (i ? a : { ...a, linha: { ...a.linha, descricao: "ENCARGO" } }));
+    const t = montarTitulosEncargos({ nomeCartao: "X", config: CONFIG, contas: lerContasEncargos({ juros: { grupoContaFluxoCaixa: 22 } }), linhas: itens, fechamento: "2026-09-26", vencimento: "2026-10-10" });
+    expect(t.ok && t.titulos.map((x) => x.conta)).toEqual([null, null]);
   });
 });
 

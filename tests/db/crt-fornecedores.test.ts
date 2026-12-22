@@ -10,7 +10,7 @@ const q = (sql: string, p: unknown[] = []) => db.query<Linha>(sql, p);
 const rpc = (usuario: string, sql: string, p: unknown[] = []) => como(db, usuario, () => q(sql, p));
 const servico = (sql: string, p: unknown[] = []) => como(db, "service", () => q(sql, p));
 const estab = async (padrao: string) => (await q(`select id from crt_estabelecimentos where padrao = $1`, [padrao])).rows[0].id as string;
-const reservar = (u: string, nome: string, est: string | null = null, cat = 17, grupo = 22, item = 28) =>
+const reservar = (u: string, nome: string, est: string | null = null, cat = 17, grupo = 22, item = 3) =>
   rpc(u, `select crt_reservar_cadastro_fornecedor($1, $2, $3, $4, $5, $6) as id`, [empresa, nome, cat, grupo, item, est]);
 
 beforeAll(async () => {
@@ -84,6 +84,13 @@ describe("próximo código (0142)", () => {
 });
 
 describe("listas do Consistem (0143)", () => {
+  it("plano de 22/12/2026 (0194): 270 contas, 234 ativas; locadoras em 13/5; textos recalculados", async () => {
+    expect((await q(`select count(*)::int as n, count(*) filter (where ativa)::int as ativas from cap_contas_fluxo`)).rows[0]).toEqual({ n: 270, ativas: 234 });
+    expect((await q(`select padrao, lancamento_erp -> 'grupoContaFluxoCaixa' as g, lancamento_erp -> 'contaFluxoCaixa' as i, conta_fluxo from crt_estabelecimentos where padrao in ('LOCADORA', 'LOCALIZA', 'MOVIDA', 'UNIDAS') order by padrao`)).rows)
+      .toEqual(["LOCADORA", "LOCALIZA", "MOVIDA", "UNIDAS"].map((padrao) => ({ padrao, g: 13, i: 5, conta_fluxo: "Viagens e Lobby" })));
+    expect((await q(`select e.padrao from crt_estabelecimentos e where conta_fluxo_recusa(e.lancamento_erp - 'codFornecedor') is not null and e.lancamento_erp ? 'grupoContaFluxoCaixa'`)).rows).toEqual([]);
+    expect((await q(`select count(*)::int as n from crt_cartoes where lancamento_encargos ? 'contaFluxoCaixa'`)).rows[0].n).toBe(0);
+  });
   it("categorias e contas de fluxo carregadas; alimentação 12/6; marketplace sem conta", async () => {
     expect((await q(`select count(*)::int as n from cap_categorias_fornecedor`)).rows[0].n).toBe(27);
     expect((await q(`select descricao from cap_contas_fluxo where grupo = 22 and item = 26`)).rows[0].descricao).toBe("Rep. Locação a Terceiro");

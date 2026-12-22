@@ -15,7 +15,7 @@ import { exigirSessao } from "@/lib/nucleo/sessao";
 import { criarClienteServidor } from "@/lib/supabase/servidor";
 import { gerarPlanilha, nomeDaPlanilha } from "@/lib/modulos/financeiro/cartao/planilha";
 import { bloqueioDoFechamento, rotuloCompetencia } from "@/lib/modulos/financeiro/cartao/ciclos";
-import { CAMPOS_CONFIG_ENCARGOS, ROTULO_CAMPO_CONFIG } from "@/lib/modulos/financeiro/cartao/lancamento-encargos";
+import { CAMPOS_CONFIG_ENCARGOS, NATUREZAS_ENCARGO, ROTULO_CAMPO_CONFIG } from "@/lib/modulos/financeiro/cartao/lancamento-encargos";
 import { CAMPOS_COMPRA, CAMPOS_PADRAO_CARTAO, conferirContas, lerCampos, montarTitulosCompra, ROTULO_CAMPO_COMPRA } from "@/lib/modulos/financeiro/cartao/lancamento-compras";
 import { cartaoDivergente, chaveTitulo, CONFERIR } from "@/lib/modulos/financeiro/cartao/conciliacao";
 import { aVista, camposDaSelecao } from "@/lib/modulos/financeiro/cartao/lancamento-agrupado";
@@ -222,6 +222,20 @@ export async function salvarCartao(_anterior: EstadoForm, dados: FormData): Prom
   return { ok: true };
 }
 
+/** Conta de fluxo de cada natureza de encargo do cartão (gestor; a RPC recusa conta inativa). */
+export async function salvarContasEncargos(_anterior: EstadoForm, dados: FormData): Promise<EstadoForm> {
+  const sessao = await exigirSessao();
+  if (!temAcesso(sessao.acesso, "financeiro", "gestor")) return { erro: "Somente gestor do Financeiro (ou acima) altera as contas dos encargos." };
+  const contas = Object.fromEntries(NATUREZAS_ENCARGO.map((n) => [n, {
+    grupoContaFluxoCaixa: Number(texto(dados, `${n}_grupoContaFluxoCaixa`)), contaFluxoCaixa: Number(texto(dados, `${n}_contaFluxoCaixa`)),
+  }]));
+  const supabase = await criarClienteServidor();
+  const { error } = await supabase.rpc("crt_salvar_contas_encargos", { p_contas: contas });
+  if (error) return { erro: mensagemDeErro(error) };
+  revalidatePath(ROTA_CARTAO, "layout");
+  return { ok: true };
+}
+
 const esquemaEstab = z.object({
   padrao: z.string().trim().min(2, "Informe o trecho do estabelecimento como aparece na fatura.").max(60),
   categoria: z.string().trim().min(2, "Informe a categoria.").max(60),
@@ -424,8 +438,9 @@ async function mensagemDaFuncao(error: unknown, padrao: string): Promise<{ mensa
  * Lança no Consistem os encargos da fatura, UM TÍTULO POR LINHA (operador ou acima; regra 31 desde 21/10/2026). Recalcula a
  * conciliação na hora (não confia na tela), confere que as linhas são as que a pessoa viu, reserva o lote
  * (crt_reservar_lancamentos_encargos) e envia em ordem, um título de cada vez (Edge Function crt-lancar-no-consistem).
+ * `contas`: conta escolhida pela pessoa para a linha que o painel não reconhece (a reserva recusa conta inativa).
  */
-export async function lancarEncargos(entrada: { faturaId: string; linhas: string[] }): Promise<Resultado> {
+export async function lancarEncargos(entrada: { faturaId: string; linhas: string[]; contas?: Record<string, { grupo: number; conta: number }> }): Promise<Resultado> {
   const sessao = await exigirSessao();
   if (!temAcesso(sessao.acesso, "financeiro", "operador")) return { ok: false, erro: "Somente operador do Financeiro (ou acima) lança encargos no Consistem." };
   if (!z.string().uuid().safeParse(entrada.faturaId).success) return { ok: false, erro: "Fatura inválida." };
@@ -441,9 +456,17 @@ export async function lancarEncargos(entrada: { faturaId: string; linhas: string
   const mesmas = t.titulos.map((x) => x.item.linha.id).sort().join(",") === [...entrada.linhas].sort().join(",");
   if (!mesmas) return { ok: false, erro: "Os encargos mudaram desde que a tela foi aberta. Recarregue e confira de novo." };
 
-  const { data: lote, error } = await supabase.rpc("crt_reservar_lancamentos_encargos", {
-    p_fatura: c.fatura.id, p_titulos: t.titulos.map((x) => ({ linha: x.item.linha.id, payload: x.payload })),
-  });
+  const escolhidas = z.record(z.string(), z.object({ grupo: z.number().int().positive(), conta: z.number().int().positive() })).safeParse(entrada.contas ?? {});
+  if (!escolhidas.success) return { ok: false, erro: "Conta de fluxo inválida." };
+  const prontos = [];
+  for (const x of t.titulos) {
+    const e = escolhidas.data[x.item.linha.id];
+    const conta = x.conta ?? (e ? { grupoContaFluxoCaixa: e.grupo, contaFluxoCaixa: e.conta } : null);
+    if (!conta) return { ok: false, erro: `Escolha a conta de fluxo do encargo "${x.item.linha.descricao}".` };
+    prontos.push({ linha: x.item.linha.id, payload: { ...x.payload, ...conta } });
+  }
+
+  const { data: lote, error } = await supabase.rpc("crt_reservar_lancamentos_encargos", { p_fatura: c.fatura.id, p_titulos: prontos });
   if (error) return { ok: false, erro: mensagemDeErro(error) };
   const envio = await enviarLote(supabase, lote as string);
   revalidatePath(ROTA_CARTAO, "layout");

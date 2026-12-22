@@ -56,8 +56,11 @@ describe("reservar compra", () => {
     await expect(reservar(finOperador, linha[2], [titulo(2, "2026-10-10", 300), titulo(4, "2026-11-10", 300), titulo(3, "2026-12-10", 300)])).rejects.toThrow(/em ordem/);
     await expect(reservar(finOperador, linha[1], [{ ...titulo(1, "2026-10-10", 461.92), payload: { valorDocumento: 461.92, dataVencimento: "2026-10-10", complementoHistorico: "C" } }])).rejects.toThrow(/fornecedor/);
   });
+  it("conta de fluxo inativa no Consistem não é reservada (0194)", async () => {
+    await expect(reservar(finOperador, linha[1], [titulo(1, "2026-10-10", 461.92, { grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28 })])).rejects.toThrow(/inativa/);
+  });
   it("à vista: lote de um título que casa a linha ao ser lançado; a mesma linha não entra de novo nem nos encargos", async () => {
-    const lote = (await reservar(finOperador, linha[1], [titulo(1, "2026-10-10", 461.92)])).rows[0].lote;
+    const lote = (await reservar(finOperador, linha[1], [titulo(1, "2026-10-10", 461.92, { grupoContaFluxoCaixa: 13, contaFluxoCaixa: 6 })])).rows[0].lote;
     const [r] = (await daLote(lote)).rows;
     await servico(`select crt_iniciar_envio_erp($1)`, [r.id]);
     await servico(`select crt_concluir_lancamento_erp($1, '50001', null, null)`, [r.id]);

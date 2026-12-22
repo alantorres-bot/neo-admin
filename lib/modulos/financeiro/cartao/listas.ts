@@ -9,3 +9,7 @@ export function rotuloContaFluxo(contas: readonly ContaFluxo[], grupo?: number |
   const c = contas.find((x) => x.grupo === grupo && x.item === item);
   return c ? `${grupo}/${item} · ${c.descricao}` : `${grupo}/${item}`;
 }
+
+/** Conta configurada que o Consistem recusaria (inativa ou fora da lista). Sem conta = não há o que avisar. */
+export const contaFluxoInativa = (contas: readonly ContaFluxo[], grupo?: number | null, item?: number | null): boolean =>
+  !!grupo && !!item && !contas.some((c) => c.grupo === grupo && c.item === item && c.ativa);

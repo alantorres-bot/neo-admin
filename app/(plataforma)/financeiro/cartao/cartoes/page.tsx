@@ -6,9 +6,14 @@ import { ROTA_CARTAO, ROTULO_LEITOR } from "@/lib/modulos/financeiro/cartao/modu
 import { temAcesso } from "@/lib/nucleo/permissoes";
 import { exigirSessao } from "@/lib/nucleo/sessao";
 import { criarClienteServidor } from "@/lib/supabase/servidor";
-import { lerCartoes, lerListasConsistem, lerRegras, nomesDosFornecedores, ultimaSincronizacaoRegras } from "../dados";
+import { NATUREZAS_ENCARGO, ROTULO_NATUREZA_ENCARGO } from "@/lib/modulos/financeiro/cartao/lancamento-encargos";
+import { lerCampos } from "@/lib/modulos/financeiro/cartao/lancamento-compras";
+import { rotuloContaFluxo } from "@/lib/modulos/financeiro/cartao/listas";
+import { AvisoContaInativa } from "../listas";
+import { lerCartoes, lerContasDosEncargos, lerListasConsistem, lerRegras, nomesDosFornecedores, ultimaSincronizacaoRegras } from "../dados";
 import { formatarData } from "@/lib/modulos/financeiro/recebiveis/formatos";
 import { BotaoAtualizarRegras } from "./regras";
+import { DialogoContasEncargos } from "./contas-encargos";
 import { DialogoCartao } from "./form-cartao";
 
 export const metadata: Metadata = { title: "Cartões de crédito" };
@@ -18,7 +23,9 @@ export default async function PaginaCartoes() {
   const ehGestor = temAcesso(sessao.acesso, "financeiro", "gestor");
   const supabase = await criarClienteServidor();
   const podeOperar = temAcesso(sessao.acesso, "financeiro", "operador");
-  const [cartoes, regras, ultima, listas] = await Promise.all([lerCartoes(supabase), lerRegras(supabase), ultimaSincronizacaoRegras(supabase), lerListasConsistem(supabase)]);
+  const [contasEncargos, provisorio, cartoes, regras, ultima, listas] = await Promise.all([lerContasDosEncargos(supabase),
+    supabase.from("configuracoes").select("valor").eq("chave", "financeiro.cartao.provisorio").maybeSingle().then((r) => lerCampos((r.data as { valor: unknown } | null)?.valor)),
+    lerCartoes(supabase), lerRegras(supabase), ultimaSincronizacaoRegras(supabase), lerListasConsistem(supabase)]);
   const nomes = await nomesDosFornecedores(supabase, [...new Set(regras.map((r) => r.cod_fornecedor))]);
   const nomeCartao = new Map(cartoes.map((c) => [c.codigo, c.nome]));
 
@@ -28,7 +35,7 @@ export default async function PaginaCartoes() {
         <p className="text-sm text-muted-foreground">
           Fechamento e vencimento vêm da <strong>Planilha Cartões</strong> (fonte oficial). O código vai no complemento do título (“CARTÃO NUBANK PF 3x — …”); o leitor diz como o PDF da fatura é lido.
         </p>
-        {ehGestor && <DialogoCartao contasFluxo={listas.contasFluxo} />}
+        {ehGestor && <DialogoCartao />}
       </div>
       <Table>
         <TableHeader>
@@ -46,11 +53,34 @@ export default async function PaginaCartoes() {
               <TableCell className="text-right tabular-nums">{c.tipo_titulo ?? ""}</TableCell>
               <TableCell>{ROTULO_LEITOR[c.leitor]}</TableCell><TableCell>{c.pasta_faturas ?? ""}</TableCell>
               <TableCell>{c.ativo ? <Badge variant="outline" className="border-marca text-marca">Ativo</Badge> : <Badge variant="outline">Inativo</Badge>}</TableCell>
-              {ehGestor && <TableCell><DialogoCartao cartao={c} contasFluxo={listas.contasFluxo} /></TableCell>}
+              {ehGestor && <TableCell><DialogoCartao cartao={c} /></TableCell>}
             </TableRow>
           ))}
         </TableBody>
       </Table>
+      <div className="space-y-2 pt-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold">Contas dos encargos</h2>
+            <p className="text-sm text-muted-foreground">Conta de fluxo de caixa dos títulos de encargos, pela natureza da linha da fatura, igual para todos os cartões. Na linha não reconhecida, a pessoa escolhe a conta ao lançar.</p>
+          </div>
+          {ehGestor && <DialogoContasEncargos contas={contasEncargos} contasFluxo={listas.contasFluxo} />}
+        </div>
+        <Table>
+          <TableHeader><TableRow><TableHead>Título</TableHead><TableHead>Conta de fluxo</TableHead></TableRow></TableHeader>
+          <TableBody>
+            {[...NATUREZAS_ENCARGO.map((n) => ({ rotulo: ROTULO_NATUREZA_ENCARGO[n], conta: contasEncargos[n] })), { rotulo: "Provisório da fatura", conta: provisorio }].map(({ rotulo, conta }) => (
+              <TableRow key={rotulo}>
+                <TableCell>{rotulo}</TableCell>
+                <TableCell>
+                  {rotuloContaFluxo(listas.contasFluxo, conta?.grupoContaFluxoCaixa, conta?.contaFluxoCaixa) || "—"}
+                  <AvisoContaInativa contas={listas.contasFluxo} grupo={conta?.grupoContaFluxoCaixa} item={conta?.contaFluxoCaixa} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
       <div className="space-y-2 pt-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>

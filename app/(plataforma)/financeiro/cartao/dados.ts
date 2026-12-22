@@ -6,7 +6,7 @@ import { MODULO_CARTAO, type CodigoLeitor } from "@/lib/modulos/financeiro/carta
 import { selecionarTitulos, titulosCheiosForaDaJanela, type LancamentoEspelho, type OutroTitulo } from "@/lib/modulos/financeiro/cartao/selecao-titulos";
 import { somarDias } from "@/lib/modulos/financeiro/cartao/texto";
 import { comMarcasDaFatura } from "@/lib/modulos/financeiro/cartao/portador-fatura";
-import { encargosALancar, lerConfigEncargos, montarTitulosEncargos, type NovoLancamentoContaPagar, type TitulosEncargos } from "@/lib/modulos/financeiro/cartao/lancamento-encargos";
+import { encargosALancar, lerConfigEncargos, lerContasEncargos, montarTitulosEncargos, type ContasEncargos, type NovoLancamentoContaPagar, type TitulosEncargos } from "@/lib/modulos/financeiro/cartao/lancamento-encargos";
 import type { CategoriaFornecedor, ContaFluxo, ListasConsistem } from "@/lib/modulos/financeiro/cartao/listas";
 import { montarProvisorio, type Provisorio } from "@/lib/modulos/financeiro/cartao/provisorio";
 import { hojeEmCuiaba } from "@/lib/nucleo/fila";
@@ -259,15 +259,25 @@ export type QuadroEncargos = {
   /** Um título por linha de encargo pendente (regra 31, desde 21/10/2026). */
   titulos: TitulosEncargos;
   fornecedorNome: string | null;
+  /** Contas de fluxo do Consistem, para mostrar a descrição e escolher a do encargo não reconhecido. */
+  contasFluxo: ContaFluxo[];
   /** Lançamentos ativos do mês (reservados, enviando ou lançados, sem exclusão no Consistem), mais antigos primeiro. */
   ativos: LancamentoErpLinha[];
   historico: LancamentoErpLinha[];
 };
 
+/** Conta de fluxo de cada natureza de encargo (0194; o gestor troca na aba Cartões). */
+export async function lerContasDosEncargos(supabase: Cliente): Promise<ContasEncargos> {
+  const { data, error } = await supabase.from("configuracoes").select("valor").eq("chave", "financeiro.cartao.contas_encargos").maybeSingle();
+  if (error) throw new Error(`Falha ao ler as contas dos encargos: ${error.message}`);
+  return lerContasEncargos((data as { valor: unknown } | null)?.valor);
+}
+
 /** Encargos a lançar da fatura, o título que seria enviado e os lançamentos já feitos no mês. */
 export async function lerEncargos(supabase: Cliente, c: Conciliacao): Promise<QuadroEncargos> {
   const ciclo = c.fatura.ciclo_id;
-  const [{ data: config }, { data: lancs, error }, { data: cic }] = await Promise.all([
+  const [contas, { contasFluxo }, { data: config }, { data: lancs, error }, { data: cic }] = await Promise.all([
+    lerContasDosEncargos(supabase), lerListasConsistem(supabase),
     supabase.from("configuracoes").select("valor").eq("chave", CHAVE_LANCAR_NO_ERP).maybeSingle(),
     ciclo
       ? supabase.from("crt_vw_lancamentos_erp").select(COLUNAS_LANCAMENTO_ERP)
@@ -284,12 +294,12 @@ export async function lerEncargos(supabase: Cliente, c: Conciliacao): Promise<Qu
   const catBanco = cfgBruta ? (await categoriasDosFornecedores(supabase, c.fatura.empresa_id, [cfgBruta.codFornecedor])).get(String(cfgBruta.codFornecedor)) : undefined;
   const cfg = cfgBruta && catBanco ? { ...cfgBruta, categoriaDoc: catBanco } : cfgBruta;
   const titulos = montarTitulosEncargos({
-    nomeCartao: c.cartao.nome, config: cfg, linhas: encargosALancar(c.resultado, jaLancadas),
+    nomeCartao: c.cartao.nome, config: cfg, contas, linhas: encargosALancar(c.resultado, jaLancadas),
     fechamento: (cic as { fechamento: string } | null)?.fechamento ?? null, vencimento: c.fatura.vencimento,
   });
   const nomes = cfg ? await nomesDosFornecedores(supabase, [String(cfg.codFornecedor)]) : new Map<string, string>();
   const mesAberto = (cic as { situacao: string } | null)?.situacao === "em_conciliacao" && c.fatura.status === "importada";
-  return { ligado: (config as { valor: unknown } | null)?.valor === true, mesAberto, titulos, fornecedorNome: cfg ? nomes.get(String(cfg.codFornecedor)) ?? null : null, ativos, historico };
+  return { ligado: (config as { valor: unknown } | null)?.valor === true, mesAberto, titulos, fornecedorNome: cfg ? nomes.get(String(cfg.codFornecedor)) ?? null : null, contasFluxo, ativos, historico };
 }
 
 /** Categoria (codCategoria) dos fornecedores no espelho: o título usa a categoria do fornecedor (regra 55). */

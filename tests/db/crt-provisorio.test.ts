@@ -36,12 +36,13 @@ describe("provisório no fechamento (0154)", () => {
     await expect(reservar(finOperador, 3576.92)).rejects.toThrow(/Somente gestor/);
     await expect(reservar(finGestor, 100)).rejects.toThrow(/total da fatura \(R\$ 3\.576,92\)/);
     await expect(reservar(finGestor, 3576.92, { codFornecedor: null })).rejects.toThrow(/banco emissor/);
+    await expect(reservar(finGestor, 3576.92, { grupoContaFluxoCaixa: 22, contaFluxoCaixa: 28 })).rejects.toThrow(/inativa/);
   });
   it("pendência 'Criar o provisório' aberta e concluída ao lançar; o código vira o vigiado do mês e a Paga funciona", async () => {
     await rpc(finGestor, `select crt_pendencia_provisorio($1, 'Consistem HTTP 400: conta inválida')`, [ciclo]);
     await rpc(finGestor, `select crt_pendencia_provisorio($1, 'de novo')`, [ciclo]);   // não duplica
     expect((await q(`select count(*)::int as n from pendencias where referencia_id = $1 and titulo like 'Criar o provisório%' and status = 'aberta'`, [ciclo])).rows[0].n).toBe(1);
-    const lote = (await reservar(finGestor, 3576.92)).rows[0].lote;
+    const lote = (await reservar(finGestor, 3576.92, { grupoContaFluxoCaixa: 22, contaFluxoCaixa: 24 })).rows[0].lote;
     await expect(reservar(finGestor, 3576.92)).rejects.toThrow(/já foi enviado/);
     const id = (await q(`select id from crt_lancamentos_erp where lote = $1`, [lote])).rows[0].id;
     await servico(`select crt_iniciar_envio_erp($1)`, [id]);

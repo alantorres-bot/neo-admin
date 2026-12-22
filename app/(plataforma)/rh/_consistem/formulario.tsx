@@ -18,8 +18,8 @@ const FORMAS: FormaPortador[] = ["fopag", "pix"];
  * Parâmetros dos títulos do RH no Consistem (folha e VT): códigos por tipo de pagamento, categoria única, portador por empregador ×
  * forma e as chaves liga/desliga. Os códigos podem ser copiados de um título já lançado (modelo).
  */
-export function FormParametrosLancamento({ parametros, vtLigado, folhaLigado, empregadores, empresas, editavel }: {
-  parametros: ParametrosLancamento; vtLigado: boolean; folhaLigado: boolean; empregadores: string[]; empresas: { id: string; nome: string }[]; editavel: boolean;
+export function FormParametrosLancamento({ parametros, contasRecusadas, vtLigado, folhaLigado, empregadores, empresas, editavel }: {
+  parametros: ParametrosLancamento; contasRecusadas: Partial<Record<TipoTitulo, string>>; vtLigado: boolean; folhaLigado: boolean; empregadores: string[]; empresas: { id: string; nome: string }[]; editavel: boolean;
 }) {
   const router = useRouter();
   const [categoria, setCategoria] = useState(parametros.categoriaDoc ? String(parametros.categoriaDoc) : "");
@@ -139,7 +139,7 @@ export function FormParametrosLancamento({ parametros, vtLigado, folhaLigado, em
             <TableBody>
               {TIPOS_TITULO.map((t) => (
                 <TableRow key={t}>
-                  <TableCell className="text-xs font-medium">{ROTULO_TIPO[t]}</TableCell>
+                  <TableCell className="text-xs font-medium">{ROTULO_TIPO[t]}{contasRecusadas[t] && <span className="block max-w-48 whitespace-normal text-amber-800">{contasRecusadas[t]} Troque antes de lançar.</span>}</TableCell>
                   {CAMPOS_TIPO.map((k) => (
                     <TableCell key={k}>
                       <Input aria-label={`${ROTULO_TIPO[t]} — ${ROTULO_CAMPO_LANCAMENTO[k]}`} value={tipos[t][k]} onChange={(e) => mudarTipo(t, k, e.target.value)} inputMode="numeric" className="h-8 w-24" autoComplete="off" />

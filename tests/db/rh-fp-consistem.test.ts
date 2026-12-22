@@ -67,6 +67,11 @@ describe("folha: contas a pagar no Consistem (0521)", () => {
     await salvarParametros({ ...parametros, portadores: parametros.portadores.slice(0, 1) }, true);
     await expect(reservar([titulo("658", "salario", 2398.59)])).rejects.toThrow(/portador de NEO SERVIÇOS \(FOPAG\)/);
     await salvarParametros(parametros, true);
+    await q(`update cap_contas_fluxo set ativa = false where grupo = 12 and item = 3`);
+    await expect(reservar([titulo("660", "salario", 1954.26)])).rejects.toThrow(/12\/3 .*inativa.*Parâmetros/);
+    // o RH confere pela função pública, sem ler a tabela do Financeiro
+    expect((await rpc(rhOperador, `select conta_fluxo_recusa($1::jsonb) as r, (select count(*)::int from cap_contas_fluxo) as n`, [JSON.stringify(base)])).rows[0]).toEqual({ r: "A conta de fluxo 12/3 (FGTS) está inativa no Consistem.", n: 0 });
+    await q(`update cap_contas_fluxo set ativa = true where grupo = 12 and item = 3`);
     const lote = (await reservar([titulo("660", "salario", 1954.26), titulo("660", "decimo_2", 1672.76), titulo("658", "salario", 2398.59)])).rows[0].lote;
     const r = (await q(`select tipo, valor::text, payload ->> 'codPortador' as portador, payload ->> 'complementoHistorico' as compl from rh_fp_lancamentos_erp where lote = $1 order by ordem`, [lote])).rows;
     expect(r).toEqual([
